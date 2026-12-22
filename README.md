@@ -1,6 +1,18 @@
 # Local HTML Browser
 
-A browser inside Obsidian. It opens local HTML files the way Chrome does, with relative paths, JavaScript modules and storage all working, and it opens websites and `localhost` too.
+Open local HTML files and websites in tabs beside your Obsidian notes.
+
+![A weekly plan note next to an HTML dashboard running in the browser pane](docs/overview.png)
+
+Local pages work the way they do in Chrome: relative paths, JavaScript modules and saved data included. Websites and `localhost` dev servers open in the same tabs.
+
+- **Live reload.** Save the HTML, CSS or JS and the page updates.
+- **Real tabs.** Each keeps its own page and history, and they come back after a restart.
+- **Pages as notes.** Save any page as a note that opens the live page again.
+- **Browser basics.** Bookmarks, history, search, find in page, zoom and the usual shortcuts.
+- **Private by default.** No telemetry, and sites must ask before using your camera, microphone, location or clipboard.
+
+![Ticking a task on the page, then editing its CSS and watching the page update](docs/live-reload.gif)
 
 I built it because I run a local HTML app for daily tasks off `file://` and wanted it inside Obsidian instead of in a separate browser. It has since grown into a general browser pane.
 
@@ -28,6 +40,8 @@ The address bar takes any of these:
 | A path inside the vault | `site/index.html` |
 | An address | `example.com`, `localhost:3000`, `file:///C:/app/index.html#/today` |
 | Words | Goes to your search engine (DuckDuckGo unless you change it) |
+
+<img src="docs/start-page.png" alt="The start page, with bookmarks and recent pages" width="49%"> <img src="docs/web.png" alt="A Wikipedia article with find in page open" width="49%">
 
 It suggests bookmarks and visited pages as you type. Folders open as a file list, and Markdown files as a rendered preview.
 
@@ -77,7 +91,10 @@ These are in the browser's **⋮** menu and in the command palette (search for "
 - **Incognito mode** keeps cookies and storage in memory and does not record history or tabs.
 - **Clear browsing data** removes cookies, cache and page storage. This includes data saved by your local HTML apps.
 
-The plugin itself sends nothing anywhere.
+### What the plugin accesses
+
+- **Network:** only the pages you open, and what those pages load. Words typed in the address bar go to your search engine, which is DuckDuckGo unless you change it. The plugin has no telemetry, accounts or servers of its own.
+- **Files outside your vault:** the plugin reads the files and folders you open, and watches the folder of an open local page so it can reload. Downloads and files you save go where you choose. This is needed because local HTML projects often live outside the vault.
 
 ## Troubleshooting
 
@@ -85,7 +102,7 @@ The plugin itself sends nothing anywhere.
 - **Auto-refresh does nothing:** both **Auto refresh** and **Watch file changes** must be on. Only local pages refresh.
 - **The status bar says "Iframe Fallback":** webviews are not available in your Obsidian. Many sites and apps will not load. Settings → Compatibility has a report.
 
-`sample-vault/browser-test/` is a small site for trying things out.
+To try it out, open `sample-vault/dashboard/index.html` from this repository. It is the page in the screenshots.
 
 ## Development
 

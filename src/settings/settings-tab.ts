@@ -137,7 +137,7 @@ export class BrowserSettingTab extends PluginSettingTab {
 			.setName("Clear saved session")
 			.setDesc("Forget saved browser tabs and standalone page tabs so the next launch starts fresh.")
 			.addButton((btn) =>
-				btn.setButtonText("Clear session").setWarning().onClick(async () => {
+				btn.setButtonText("Clear session").onClick(async () => {
 					await this.plugin.clearSavedSession();
 					new Notice("Saved browser session cleared");
 				}),
@@ -227,7 +227,7 @@ export class BrowserSettingTab extends PluginSettingTab {
 				desc: "Forget saved browser tabs and standalone page tabs so the next launch starts fresh.",
 				render: (setting) => {
 					setting.addButton((btn) =>
-						btn.setButtonText("Clear session").setWarning().onClick(async () => {
+						btn.setButtonText("Clear session").onClick(async () => {
 							await this.plugin.clearSavedSession();
 							new Notice("Saved browser session cleared");
 						}),

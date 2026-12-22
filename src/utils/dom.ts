@@ -10,10 +10,7 @@ function getObsidianWin(doc: Document): ObsidianWindowHost {
 
 /** DOM helpers for popout-window compatibility. */
 export function getActiveDocument(): Document {
-	if (typeof activeDocument !== "undefined") {
-		return activeDocument;
-	}
-	return document;
+	return activeDocument;
 }
 
 /** Obsidian ItemView content area (second child of containerEl). */

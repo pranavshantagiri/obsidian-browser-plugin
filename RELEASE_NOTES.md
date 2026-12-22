@@ -2,6 +2,12 @@
 
 Requires Obsidian 1.12.7 or newer, desktop only.
 
+## 1.3.1
+
+- New README with screenshots, and a sample dashboard in `sample-vault/dashboard` to try.
+- Clearer plugin description, and a statement of what the plugin accesses.
+- Small cleanups for the current Obsidian plugin review rules. No change in how the browser works.
+
 ## 1.3.0
 
 The plugin is now a general-purpose browser, and many things that did not work are fixed. Settings, history, bookmarks and logins carry over.
