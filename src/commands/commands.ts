@@ -1,180 +1,87 @@
+import { Notice } from "obsidian";
 import type LocalHtmlBrowserPlugin from "../main";
-import { openFileDialog, openFolderDialog } from "../ui/download-manager";
-import { pathToFileUrl } from "../utils/paths";
+import type { BrowserView } from "../ui/browser-view";
 
 /** Register all plugin commands. */
 export function registerCommands(plugin: LocalHtmlBrowserPlugin): void {
-	plugin.addCommand({
-		id: "open-browser",
-		name: "Open browser",
-		callback: () => {
-			void plugin.activateBrowserView();
-		},
-	});
-
-	plugin.addCommand({
-		id: "new-browser-tab",
-		name: "New browser tab",
-		callback: async () => {
-			const view = await plugin.activateBrowserView();
-			view?.createNewTab();
-		},
-	});
-
-	plugin.addCommand({
-		id: "reopen-closed-tab",
-		name: "Reopen closed browser tab",
-		callback: async () => {
-			const view = await plugin.activateBrowserView();
-			view?.reopenClosedTab();
-		},
-	});
-
-	plugin.addCommand({
-		id: "duplicate-tab",
-		name: "Duplicate browser tab",
-		checkCallback: (checking) => {
-			const view = plugin.getActiveBrowserView();
-			if (!view) return false;
-			if (!checking) view.createNewTab(view.getCurrentUrl());
-			return true;
-		},
-	});
-
-	plugin.addCommand({
-		id: "browser-back",
-		name: "Browser: Go back",
-		checkCallback: (checking) => {
-			const view = plugin.getActiveBrowserView();
-			if (!view) return false;
-			if (!checking) view.goBack();
-			return true;
-		},
-	});
-
-	plugin.addCommand({
-		id: "browser-forward",
-		name: "Browser: Go forward",
-		checkCallback: (checking) => {
-			const view = plugin.getActiveBrowserView();
-			if (!view) return false;
-			if (!checking) view.goForward();
-			return true;
-		},
-	});
-
-	plugin.addCommand({
-		id: "browser-reload",
-		name: "Browser: Reload",
-		checkCallback: (checking) => {
-			const view = plugin.getActiveBrowserView();
-			if (!view) return false;
-			if (!checking) view.reload();
-			return true;
-		},
-	});
-
-	plugin.addCommand({
-		id: "browser-hard-reload",
-		name: "Browser: Hard reload",
-		checkCallback: (checking) => {
-			const view = plugin.getActiveBrowserView();
-			if (!view) return false;
-			if (!checking) view.hardReload();
-			return true;
-		},
-	});
-
-	plugin.addCommand({
-		id: "browser-stop",
-		name: "Browser: Stop loading",
-		checkCallback: (checking) => {
-			const view = plugin.getActiveBrowserView();
-			if (!view) return false;
-			if (!checking) view.stopLoading();
-			return true;
-		},
-	});
-
-	plugin.addCommand({
-		id: "toggle-devtools",
-		name: "Browser: Toggle devtools",
-		checkCallback: (checking) => {
-			const view = plugin.getActiveBrowserView();
-			if (!view) return false;
-			if (!checking) view.toggleDevTools();
-			return true;
-		},
-	});
-
-	plugin.addCommand({
-		id: "open-file",
-		name: "Browser: Open file",
-		callback: async () => {
-			const path = await openFileDialog();
-			if (path) {
+	/** Opens the browser first when needed. */
+	const open = (id: string, name: string, run: (view: BrowserView) => void): void => {
+		plugin.addCommand({
+			id,
+			name,
+			callback: async () => {
 				const view = await plugin.activateBrowserView();
-				view?.navigateTo(pathToFileUrl(path));
-			}
-		},
-	});
+				if (view) run(view);
+			},
+		});
+	};
 
-	plugin.addCommand({
-		id: "open-folder",
-		name: "Browser: Open folder",
-		callback: async () => {
-			const path = await openFolderDialog();
-			if (path) {
-				const view = await plugin.activateBrowserView();
-				view?.navigateTo(pathToFileUrl(path));
-			}
-		},
-	});
+	/** Only offered while a browser pane exists. */
+	const withView = (id: string, name: string, run: (view: BrowserView) => void): void => {
+		plugin.addCommand({
+			id,
+			name,
+			checkCallback: (checking) => {
+				const view = plugin.getActiveBrowserView();
+				if (!view) return false;
+				if (!checking) run(view);
+				return true;
+			},
+		});
+	};
 
-	plugin.addCommand({
-		id: "add-bookmark",
-		name: "Browser: Bookmark current page",
-		checkCallback: (checking) => {
-			const view = plugin.getActiveBrowserView();
-			if (!view) return false;
-			if (!checking) {
-				const url = view.getCurrentUrl();
-				const title = view.getCurrentTitle();
-				if (url) {
-					plugin.bookmarkManager.addBookmark(url, title || url);
-					void plugin.savePersistedData();
-				}
-			}
-			return true;
-		},
-	});
+	/** Only offered while a page is open in the browser or a page tab. */
+	const withPage = (id: string, name: string, run: () => Promise<void>): void => {
+		plugin.addCommand({
+			id,
+			name,
+			checkCallback: (checking) => {
+				const url = plugin.getActiveWebPageView()?.getUrl() ?? plugin.getActiveBrowserView()?.getCurrentUrl();
+				if (!url) return false;
+				if (!checking) void run();
+				return true;
+			},
+		});
+	};
 
-	plugin.addCommand({
-		id: "rename-browser-tab",
-		name: "Browser: Rename tab",
-		checkCallback: (checking) => {
-			const view = plugin.getActiveBrowserView();
-			if (!view) return false;
-			if (!checking) view.renameActiveTab();
-			return true;
-		},
-	});
+	open("open-browser", "Open browser", () => undefined);
+	open("new-browser-tab", "New browser tab", (view) => view.createNewTab());
+	open("reopen-closed-tab", "Reopen closed browser tab", (view) => view.reopenClosedTab());
+	open("open-file", "Browser: Open file", (view) => void view.openFile());
+	open("open-folder", "Browser: Open folder", (view) => void view.openFolder());
+	open("show-history", "Browser: Show history", (view) => view.showHistoryPanel());
+	open("show-bookmarks", "Browser: Show bookmarks", (view) => view.toggleBookmarksPanel());
+	open("focus-address", "Browser: Focus address bar", (view) => view.focusAddress());
 
-	plugin.addCommand({
-		id: "show-history",
-		name: "Browser: Show history",
-		callback: async () => {
-			const view = await plugin.activateBrowserView();
-			view?.showHistoryPanel();
-		},
-	});
+	withView("duplicate-tab", "Duplicate browser tab", (view) => view.duplicateActiveTab());
+	withView("close-browser-tab", "Close browser tab", (view) => view.closeActiveTab());
+	withView("rename-browser-tab", "Browser: Rename tab", (view) => view.renameActiveTab());
+	withView("browser-back", "Browser: Go back", (view) => view.goBack());
+	withView("browser-forward", "Browser: Go forward", (view) => view.goForward());
+	withView("browser-reload", "Browser: Reload", (view) => view.reload());
+	withView("browser-hard-reload", "Browser: Hard reload", (view) => view.reload(true));
+	withView("browser-stop", "Browser: Stop loading", (view) => view.stopLoading());
+	withView("find-in-page", "Browser: Find in page", (view) => view.openFind());
+	withView("zoom-in", "Browser: Zoom in", (view) => view.zoom(1));
+	withView("zoom-out", "Browser: Zoom out", (view) => view.zoom(-1));
+	withView("zoom-reset", "Browser: Reset zoom", (view) => view.zoom(0));
+	withView("print-page", "Browser: Print page", (view) => view.print());
+	withView("toggle-devtools", "Browser: Toggle devtools", (view) => view.toggleDevTools());
+
+	withPage("add-bookmark", "Browser: Bookmark current page", () => plugin.bookmarkCurrentPage());
+	withPage("open-as-page", "Browser: Open as page", () => plugin.openCurrentAsPage());
+	withPage("save-page-note", "Browser: Save page as note", () => plugin.saveCurrentAsNote());
+	withPage("copy-markdown-link", "Browser: Copy Markdown link", () => plugin.copyMarkdownLink());
+	withPage("save-screenshot", "Browser: Save screenshot to vault", () => plugin.saveScreenshot());
+	withPage("open-externally", "Browser: Open in default browser", () => plugin.openCurrentExternally());
 
 	plugin.addCommand({
 		id: "clear-history",
 		name: "Browser: Clear history",
 		callback: async () => {
 			plugin.historyManager.clear();
-			await plugin.savePersistedData();
+			await plugin.save();
+			new Notice("History cleared");
 		},
 	});
 
@@ -184,36 +91,7 @@ export function registerCommands(plugin: LocalHtmlBrowserPlugin): void {
 		callback: async () => {
 			plugin.settings.autoRefresh = !plugin.settings.autoRefresh;
 			await plugin.saveSettings();
-		},
-	});
-
-	plugin.addCommand({
-		id: "open-as-page",
-		name: "Browser: Open as page",
-		checkCallback: (checking) => {
-			const view = plugin.getActiveBrowserView();
-			if (!view) return false;
-			if (!checking) {
-				const url = view.getCurrentUrl();
-				if (url && !url.startsWith("blob:")) {
-					void plugin.openWebPage(url, view.getCurrentTitle() || "Web Page");
-				}
-			}
-			return true;
-		},
-	});
-
-	plugin.addCommand({
-		id: "save-page-note",
-		name: "Browser: Save page as note",
-		checkCallback: (checking) => {
-			const browser = plugin.getActiveBrowserView();
-			const page = plugin.getActiveWebPageView();
-			const url = browser?.getCurrentUrl() ?? page?.getUrl() ?? "";
-			const title = browser?.getCurrentTitle() ?? page?.getTitle() ?? "Web Page";
-			if (!url || url.startsWith("blob:")) return false;
-			if (!checking) void plugin.savePageNote(url, title);
-			return true;
+			new Notice(`Auto-refresh ${plugin.settings.autoRefresh ? "on" : "off"}`);
 		},
 	});
 }

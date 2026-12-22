@@ -12,14 +12,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Whether a vault file should open as a live web page tab. */
-export function isPageNoteFile(file: TFile): boolean {
-	if (file.extension === PAGE_NOTE_EXTENSION) return true;
-	if (file.extension === "md" || file.extension === "markdown") return true;
-	if (file.extension === "html" || file.extension === "htm") return true;
-	return false;
-}
-
 /** Parse a .webpage file or markdown frontmatter into url + title. */
 export async function parsePageNote(app: App, file: TFile): Promise<PageNoteData | null> {
 	if (file.extension === PAGE_NOTE_EXTENSION) {
@@ -54,7 +46,7 @@ export function parseWebpageFile(content: string, fallbackTitle: string): PageNo
 	if (!trimmed) return null;
 
 	if (trimmed.startsWith("---")) {
-		const end = trimmed.indexOf("---", 3);
+		const end = trimmed.indexOf("\n---", 3);
 		if (end !== -1) {
 			const yaml = trimmed.slice(3, end).trim();
 			try {
@@ -69,8 +61,12 @@ export function parseWebpageFile(content: string, fallbackTitle: string): PageNo
 					}
 				}
 			} catch {
-				// fall through
+				// Not valid YAML: notes saved by 1.2.x did not quote titles containing ": ".
 			}
+			const field = (key: string): string | undefined =>
+				new RegExp(`^${key}:[ \\t]*(.+)$`, "m").exec(yaml)?.[1].trim();
+			const url = field("url");
+			return url ? { url, title: field("title") || fallbackTitle } : null;
 		}
 	}
 
@@ -85,7 +81,8 @@ export function parseWebpageFile(content: string, fallbackTitle: string): PageNo
 
 /** Build content for a new .webpage vault note. */
 export function buildWebpageFileContent(url: string, title: string): string {
-	return `---\nurl: ${url}\ntitle: ${title}\n---\n`;
+	// JSON strings are valid YAML and keep ":" and "#" from being misread.
+	return `---\nurl: ${JSON.stringify(url)}\ntitle: ${JSON.stringify(title)}\n---\n`;
 }
 
 /** Resolve a vault HTML file to a loadable URL. */

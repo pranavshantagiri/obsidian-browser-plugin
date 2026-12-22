@@ -9,7 +9,9 @@ import {
 	type SettingDefinitionItem,
 } from "obsidian";
 import type LocalHtmlBrowserPlugin from "../main";
-import type { BrowserPluginSettings } from "../types";
+import { DEFAULT_SETTINGS, type BrowserPluginSettings } from "../types";
+import { clearBrowsingData } from "../utils/session";
+import { confirmDialog } from "../ui/confirm-modal";
 import {
 	detectCompatibility,
 	formatCompatibilityReport,
@@ -27,6 +29,9 @@ const SECURITY_WARNINGS: Partial<Record<BooleanSettingKey, string>> = {
 	allowLocalFileAccess: "Local file access allows pages to read other files on your system.",
 	sandboxMode: "Sandbox mode may break pages that rely on certain browser APIs.",
 };
+
+const SEARCH_DESC = "Used when you type words instead of an address. %s is replaced by the words; leave empty to turn searching off.";
+const CLEAR_DESC = "Signs you out of websites and deletes data that local apps saved in the browser. History and bookmarks are kept.";
 
 function textSetting(
 	name: string,
@@ -76,6 +81,17 @@ export class BrowserSettingTab extends PluginSettingTab {
 		super(app, plugin);
 	}
 
+	/**
+	 * The default implementation saves the bare settings object as the plugin's whole
+	 * data file, which erases history, bookmarks and tabs. Save through the plugin instead.
+	 */
+	async setControlValue(key: string, value: unknown): Promise<void> {
+		if (!(key in this.plugin.settings)) return;
+		this.warnAbout(key as SettingsKey, value);
+		Object.assign(this.plugin.settings, { [key]: value });
+		await this.plugin.saveSettings();
+	}
+
 	/** Legacy settings UI for Obsidian 1.12.x (before declarative settings). */
 	display(): void {
 		const { containerEl } = this;
@@ -88,12 +104,13 @@ export class BrowserSettingTab extends PluginSettingTab {
 			"homeUrl",
 			"file:///C:/Projects/site/index.html",
 		);
+		this.addTextSetting(containerEl, "Search address", SEARCH_DESC, "searchUrl", DEFAULT_SETTINGS.searchUrl);
 		this.addToggleSetting(containerEl, "Show status bar", "Show the engine and page status bar in the browser view", "showStatusBar");
-		this.addTextSetting(containerEl, "Download directory", "Default folder for downloads (leave empty for system default)", "downloadDirectory");
+		this.addTextSetting(containerEl, "Download directory", "Folder the save dialog starts in (leave empty for the system default)", "downloadDirectory");
 		this.addToggleSetting(
 			containerEl,
 			"Open vault HTML as page",
-			"When you open an .html file in the vault, show it as a live page tab",
+			"Open .html files in the vault as live pages. Restart Obsidian after changing this.",
 			"openVaultHtmlAsPage",
 		);
 		this.addTextSetting(containerEl, "Page notes folder", "Where .webpage notes are saved (vault-relative)", "pageNotesFolder");
@@ -128,15 +145,17 @@ export class BrowserSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl).setName("Security").setHeading();
 		this.addToggleSetting(containerEl, "Enable JavaScript", "Allow JavaScript execution in the browser. Required for interactive pages.", "enableJavaScript");
-		this.addToggleSetting(containerEl, "Allow local file access", "Permit loading file:// URLs and local assets. Required for local HTML development.", "allowLocalFileAccess");
+		this.addToggleSetting(containerEl, "Allow local file access", "Let local pages load other local files, such as modules and data. Websites never get this.", "allowLocalFileAccess");
 		this.addToggleSetting(containerEl, "Sandbox mode", "Enable Electron sandbox for webview (restricts some APIs).", "sandboxMode");
-		this.addToggleSetting(containerEl, "Incognito mode", "Use non-persistent session — cookies and storage are not saved.", "incognitoMode");
-		this.addToggleSetting(containerEl, "Block external internet", "Prevent navigation to http(s) URLs outside local files.", "blockExternalInternet");
+		this.addToggleSetting(containerEl, "Incognito mode", "Keep cookies and storage in memory only, and do not record history or tabs.", "incognitoMode");
+		this.addToggleSetting(containerEl, "Block external internet", "Block all web traffic except this computer (localhost), including requests made by local pages.", "blockExternalInternet");
 		this.addToggleSetting(containerEl, "Allow mixed content", "Allow HTTP resources on HTTPS pages", "allowMixedContent");
 
+		this.addClearData(new Setting(containerEl).setName("Clear browsing data").setDesc(CLEAR_DESC));
+
 		new Setting(containerEl).setName("Live development").setHeading();
-		this.addToggleSetting(containerEl, "Auto refresh", "Automatically refresh when files change", "autoRefresh");
-		this.addToggleSetting(containerEl, "Watch file changes", "Monitor loaded files for changes (uses fs.watch)", "watchFileChanges");
+		this.addToggleSetting(containerEl, "Auto refresh", "Reload the page when a watched file changes", "autoRefresh");
+		this.addToggleSetting(containerEl, "Watch file changes", "Watch the page and the HTML, CSS, script and image files in its folder", "watchFileChanges");
 		this.addToggleSetting(containerEl, "Refresh on save", "Refresh when vault files are saved (if URL matches)", "refreshOnSave");
 
 		new Setting(containerEl).setName("Developer tools").setHeading();
@@ -165,15 +184,16 @@ export class BrowserSettingTab extends PluginSettingTab {
 				"homeUrl",
 				"file:///C:/Projects/site/index.html",
 			),
+			textSetting("Search address", SEARCH_DESC, "searchUrl", DEFAULT_SETTINGS.searchUrl),
 			toggleSetting("Show status bar", "Show the engine and page status bar in the browser view", "showStatusBar"),
 			textSetting(
 				"Download directory",
-				"Default folder for downloads (leave empty for system default)",
+				"Folder the save dialog starts in (leave empty for the system default)",
 				"downloadDirectory",
 			),
 			toggleSetting(
 				"Open vault HTML as page",
-				"When you open an .html file in the vault, show it as a live page tab",
+				"Open .html files in the vault as live pages. Restart Obsidian after changing this.",
 				"openVaultHtmlAsPage",
 			),
 			textSetting(
@@ -222,7 +242,7 @@ export class BrowserSettingTab extends PluginSettingTab {
 				),
 				toggleSetting(
 					"Allow local file access",
-					"Permit loading file:// URLs and local assets. Required for local HTML development.",
+					"Let local pages load other local files, such as modules and data. Websites never get this.",
 					"allowLocalFileAccess",
 				),
 				toggleSetting(
@@ -232,12 +252,12 @@ export class BrowserSettingTab extends PluginSettingTab {
 				),
 				toggleSetting(
 					"Incognito mode",
-					"Use non-persistent session — cookies and storage are not saved.",
+					"Keep cookies and storage in memory only, and do not record history or tabs.",
 					"incognitoMode",
 				),
 				toggleSetting(
 					"Block external internet",
-					"Prevent navigation to http(s) URLs outside local files.",
+					"Block all web traffic except this computer (localhost), including requests made by local pages.",
 					"blockExternalInternet",
 				),
 				toggleSetting(
@@ -245,12 +265,13 @@ export class BrowserSettingTab extends PluginSettingTab {
 					"Allow HTTP resources on HTTPS pages",
 					"allowMixedContent",
 				),
+				{ name: "Clear browsing data", desc: CLEAR_DESC, render: (setting) => this.addClearData(setting) },
 			]),
 			settingsGroup("Live development", [
-				toggleSetting("Auto refresh", "Automatically refresh when files change", "autoRefresh"),
+				toggleSetting("Auto refresh", "Reload the page when a watched file changes", "autoRefresh"),
 				toggleSetting(
 					"Watch file changes",
-					"Monitor loaded files for changes (uses fs.watch)",
+					"Watch the page and the HTML, CSS, script and image files in its folder",
 					"watchFileChanges",
 				),
 				toggleSetting(
@@ -293,11 +314,40 @@ export class BrowserSettingTab extends PluginSettingTab {
 		}
 	}
 
+	private warnAbout(key: SettingsKey, value: unknown): void {
+		const warning = SECURITY_WARNINGS[key as BooleanSettingKey];
+		// JavaScript is risky to turn off; the others are risky to turn on.
+		const risky = key === "enableJavaScript" ? value === false : value === true;
+		if (warning && risky && this.plugin.settings.showSecurityWarnings) new Notice(warning, 8000);
+	}
+
+	private addClearData(setting: Setting): void {
+		setting.addButton((btn) =>
+			btn.setButtonText("Clear data").onClick(async () => {
+				const confirmed = await confirmDialog(this.app, {
+					title: "Clear browsing data?",
+					text: "This signs you out of websites and deletes data saved by your local pages and apps. It cannot be undone.",
+					confirm: "Clear data",
+					cancel: "Cancel",
+				});
+				if (!confirmed) return;
+				btn.setDisabled(true);
+				try {
+					await clearBrowsingData();
+					new Notice("Cookies, site storage and cache cleared");
+				} catch (error) {
+					new Notice(`Could not clear browsing data: ${error instanceof Error ? error.message : String(error)}`);
+				}
+				btn.setDisabled(false);
+			}),
+		);
+	}
+
 	private addTextSetting(
 		container: HTMLElement,
 		name: string,
 		desc: string,
-		key: Extract<SettingsKey, "homeUrl" | "downloadDirectory" | "pageNotesFolder">,
+		key: Extract<SettingsKey, "homeUrl" | "searchUrl" | "downloadDirectory" | "pageNotesFolder">,
 		placeholder?: string,
 	): void {
 		new Setting(container)
@@ -325,9 +375,7 @@ export class BrowserSettingTab extends PluginSettingTab {
 			.addToggle((toggle) => {
 				toggle.setValue(this.plugin.settings[key]);
 				toggle.onChange(async (value) => {
-					if (value && SECURITY_WARNINGS[key] && this.plugin.settings.showSecurityWarnings) {
-						new Notice(`Warning — ${key}: ${SECURITY_WARNINGS[key]}`, 8000);
-					}
+					this.warnAbout(key, value);
 					this.plugin.settings[key] = value;
 					await this.plugin.saveSettings();
 				});

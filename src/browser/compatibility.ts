@@ -7,9 +7,6 @@ import type {
 import { hasNodeRequire, hasElectronModule } from "../utils/electron";
 import { getActiveDocument, createElement } from "../utils/dom";
 import { readProcessVersion } from "../utils/node-modules";
-import { Logger } from "../utils/logger";
-
-const log = new Logger("compatibility");
 
 function getPlatformName(): string {
 	if (Platform.isWin) return "windows";
@@ -43,12 +40,7 @@ export function detectCompatibility(app?: App): CompatibilityInfo {
 
 	if (!webviewCheck.available) {
 		limitations.push(webviewCheck.reason);
-		limitations.push(
-			"Fallback iframe mode cannot fully replicate file:// relative path resolution for arbitrary disk paths.",
-		);
-		limitations.push(
-			"IndexedDB, cookies, and session persistence are limited in sandboxed iframe fallback.",
-		);
+		limitations.push("Iframe fallback: many sites and local apps will not load, and find, zoom and developer tools are off.");
 	}
 
 	if (!hasNodeRequire()) {
@@ -102,7 +94,6 @@ function checkWebviewAvailability(): { available: boolean; reason: string } {
 			};
 		}
 
-		log.warn("Webview element creation succeeded — webview engine available.");
 		return { available: true, reason: "Electron <webview> tag is available." };
 	} catch (e) {
 		return {
@@ -113,22 +104,32 @@ function checkWebviewAvailability(): { available: boolean; reason: string } {
 	}
 }
 
-/** Build webpreferences string for webview based on settings. */
-export function buildWebPreferences(settings: BrowserPluginSettings, incognito: boolean): string {
-	const prefs: string[] = [];
+/**
+ * Build the webpreferences string. Web security is only ever relaxed for local pages.
+ * The storage partition is a separate attribute and must not be set here.
+ */
+export function buildWebPreferences(settings: BrowserPluginSettings, local: boolean): string {
+	const flag = (on: boolean): string => (on ? "yes" : "no");
+	return [
+		`javascript=${flag(settings.enableJavaScript)}`,
+		`webSecurity=${flag(!(local && settings.allowLocalFileAccess))}`,
+		`allowRunningInsecureContent=${flag(settings.allowMixedContent)}`,
+		"contextIsolation=yes",
+		"nodeIntegration=no",
+		`sandbox=${flag(settings.sandboxMode)}`,
+	].join(",");
+}
 
-	prefs.push(`javascript=${settings.enableJavaScript ? "yes" : "no"}`);
-	prefs.push(`webSecurity=${settings.allowLocalFileAccess ? "no" : "yes"}`);
-	prefs.push(`allowRunningInsecureContent=${settings.allowMixedContent ? "yes" : "no"}`);
-	prefs.push(`contextIsolation=yes`);
-	prefs.push(`nodeIntegration=no`);
-	prefs.push(`sandbox=${settings.sandboxMode ? "yes" : "no"}`);
-
-	if (incognito || settings.incognitoMode) {
-		prefs.push("partition=persist:local-html-browser-incognito");
-	}
-
-	return prefs.join(",");
+/** The user agent of plain Chrome. Some sites reject the Obsidian and Electron tokens. */
+export function getUserAgent(): string {
+	const system = Platform.isMacOS
+		? "Macintosh; Intel Mac OS X 10_15_7"
+		: Platform.isWin
+			? "Windows NT 10.0; Win64; x64"
+			: "X11; Linux x86_64";
+	const major = readProcessVersion("chrome").split(".")[0];
+	const version = /^\d+$/.test(major) ? major : "138";
+	return `Mozilla/5.0 (${system}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version}.0.0.0 Safari/537.36`;
 }
 
 /** Format compatibility info for display in settings UI. */
