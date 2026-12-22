@@ -1,0 +1,24 @@
+:root {
+	--accent: #e8a33d;
+	--ground: #14201c;
+	--panel: #1c2c26;
+	--ink: #edf3ee;
+	--quiet: #8fa79b;
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 32px; background: var(--ground); color: var(--ink); font: 16px/1.5 "Segoe UI", system-ui, sans-serif; }
+header p { margin: 0; color: var(--quiet); }
+h1 { margin: 0 0 24px; font: 600 44px/1.1 Georgia, serif; }
+h2 { margin: 0 0 14px; font-size: 16px; font-weight: 600; }
+h2 span { margin-left: 6px; color: var(--quiet); font-weight: 400; }
+main { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 18px; }
+section { padding: 20px; background: var(--panel); border-radius: 12px; }
+ul { margin: 0 0 14px; padding: 0; list-style: none; }
+label { display: flex; gap: 12px; align-items: center; padding: 7px 0; cursor: pointer; }
+input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent); }
+.done { color: var(--quiet); text-decoration: line-through; }
+#text { width: 100%; padding: 9px 12px; border: 1px solid #365046; border-radius: 8px; background: transparent; color: inherit; font: inherit; }
+#chart { display: flex; align-items: flex-end; gap: 10px; height: 190px; }
+#chart div { display: flex; flex: 1; flex-direction: column; justify-content: flex-end; height: 100%; color: var(--quiet); font-size: 13px; text-align: center; }
+#chart i { display: block; margin-bottom: 8px; border-radius: 6px 6px 0 0; background: #48675a; }
+#chart .now i { background: var(--accent); }
