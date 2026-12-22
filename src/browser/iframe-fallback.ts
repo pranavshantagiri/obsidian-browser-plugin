@@ -1,254 +1,111 @@
-import type { BrowserEngineEvents, BrowserPluginSettings } from "../types";
-import { createBlobUrl, resolveLocalPath } from "../utils/file-protocol";
-import { normalizeInputToUrl } from "../utils/paths";
-import { Logger } from "../utils/logger";
-import { createElement } from "../utils/dom";
-
-const log = new Logger("iframe-fallback");
+import { Notice } from "obsidian";
+import type { BrowserEngine, EngineEvents } from "./engine";
 
 /**
- * Iframe-based fallback engine when <webview> is unavailable.
- *
- * Limitations (Electron/Obsidian):
- * - Cannot load arbitrary file:// URLs with full relative path resolution
- * - Uses blob URLs for processed content; base href helps but not identical to Chrome
- * - localStorage/sessionStorage are per-origin blob, not persistent across sessions
- * - DevTools cannot attach to iframe internals from outside
+ * Basic fallback used only when Obsidian does not provide <webview>.
+ * Many sites refuse to be framed, and find, zoom, DevTools and screenshots are unavailable.
  */
-export class IframeFallbackEngine {
+export class IframeFallbackEngine implements BrowserEngine {
+	readonly type = "iframe-blob";
 	private iframe: HTMLIFrameElement | null = null;
-	private container: HTMLElement | null = null;
-	private currentBlobUrl: string | null = null;
-	private currentLogicalUrl = "";
-	private historyStack: string[] = [];
-	private historyIndex = -1;
+	private history: string[] = [];
+	private index = -1;
+	private clearOnLoad = false;
 
-	constructor(
-		private settings: BrowserPluginSettings,
-		private events: BrowserEngineEvents,
-	) {}
+	constructor(private allowModals: boolean, private events: EngineEvents) {}
 
-	mount(container: HTMLElement): boolean {
-		try {
-			this.container = container;
-			container.addClass("local-html-browser-engine-container");
-
-			const iframe = createElement("iframe") as HTMLIFrameElement;
-			iframe.className = "local-html-browser-iframe";
-
-			const sandbox = ["allow-scripts", "allow-same-origin", "allow-forms", "allow-popups", "allow-downloads"];
-			if (!this.settings.sandboxMode) {
-				sandbox.push("allow-modals");
+	mount(container: HTMLElement): void {
+		const iframe = container.createEl("iframe", { cls: "local-html-browser-iframe" });
+		const sandbox = ["allow-scripts", "allow-same-origin", "allow-forms", "allow-popups", "allow-downloads"];
+		if (this.allowModals) sandbox.push("allow-modals");
+		iframe.setAttribute("sandbox", sandbox.join(" "));
+		iframe.addEventListener("load", () => {
+			if (this.iframe !== iframe || this.index < 0) return;
+			this.events.onLoadStop();
+			try {
+				const title = iframe.contentDocument?.title;
+				if (title) this.events.onTitleChange(title);
+			} catch {
+				// Cross-origin page.
 			}
-			iframe.setAttribute("sandbox", sandbox.join(" "));
-
-			iframe.addEventListener("load", () => {
-				this.events.onLoadStop();
-				this.events.onLoadingStateChange(false);
-				this.updateTitleFromIframe();
-				this.events.onCanNavigateChange(this.canGoBack(), this.canGoForward());
-			});
-
-			iframe.addEventListener("error", () => {
-				this.events.onError("Iframe failed to load. file:// may be blocked in this context.");
-				this.events.onLoadingStateChange(false);
-			});
-
-			container.appendChild(iframe);
-			this.iframe = iframe;
-			log.warn("Using iframe fallback — see README for limitations.");
-			return true;
-		} catch (e) {
-			this.events.onError(`Iframe mount failed: ${e instanceof Error ? e.message : String(e)}`);
-			return false;
-		}
+		});
+		this.iframe = iframe;
 	}
 
 	loadUrl(url: string): void {
-		if (!this.iframe) return;
-
-		if (this.settings.blockExternalInternet && /^https?:\/\//i.test(url)) {
-			this.events.onError("External internet access is blocked by settings.");
-			return;
-		}
-
-		this.events.onLoadStart();
-		this.events.onLoadingStateChange(true);
-
-		const normalized = normalizeInputToUrl(url);
-
-		if (/^https?:\/\//i.test(normalized)) {
-			this.loadDirect(normalized, true);
-			return;
-		}
-
-		if (/^file:\/\//i.test(normalized)) {
-			this.loadDirect(normalized, true);
-			return;
-		}
-
-		const filePath = normalized.startsWith("file://")
-			? decodeURIComponent(normalized.replace(/^file:\/\//, "").replace(/^\/([A-Za-z]:)/, "$1"))
-			: url;
-
-		const resolved = resolveLocalPath(filePath);
-		if (resolved.type === "error") {
-			this.events.onError(resolved.error ?? "Unknown error");
-			this.events.onLoadingStateChange(false);
-			return;
-		}
-
-		this.revokeBlob();
-		const content = resolved.content ?? "";
-		this.currentBlobUrl = createBlobUrl(content, resolved.mimeType ?? "text/html");
-		this.currentLogicalUrl = resolved.url ?? normalized;
-
-		this.iframe.src = this.currentBlobUrl;
-		this.pushHistory(this.currentLogicalUrl);
-		this.events.onNavigate(this.currentLogicalUrl);
+		this.history = this.clearOnLoad ? [url] : [...this.history.slice(0, this.index + 1), url];
+		this.clearOnLoad = false;
+		this.index = this.history.length - 1;
+		this.show();
 	}
 
-	private loadDirect(url: string, pushHistory: boolean): void {
-		if (!this.iframe) return;
-		this.revokeBlob();
-		this.iframe.src = url;
-		this.currentLogicalUrl = url;
-		if (pushHistory) this.pushHistory(url);
-		this.events.onNavigate(url);
+	clearHistoryOnNextLoad(): void {
+		this.clearOnLoad = true;
 	}
 
 	goBack(): void {
 		if (!this.canGoBack()) return;
-		this.historyIndex--;
-		this.navigateToHistoryIndex();
+		this.index--;
+		this.show();
 	}
 
 	goForward(): void {
 		if (!this.canGoForward()) return;
-		this.historyIndex++;
-		this.navigateToHistoryIndex();
+		this.index++;
+		this.show();
 	}
 
 	reload(): void {
-		if (this.currentLogicalUrl) this.loadUrl(this.currentLogicalUrl);
-	}
-
-	hardReload(): void {
-		this.reload();
+		this.show();
 	}
 
 	stop(): void {
-		if (this.iframe) this.iframe.src = "about:blank";
-		this.events.onLoadingStateChange(false);
-	}
-
-	getUrl(): string {
-		return this.currentLogicalUrl;
-	}
-
-	getTitle(): string {
-		try {
-			return this.iframe?.contentDocument?.title ?? "";
-		} catch {
-			return "";
-		}
+		this.events.onLoadStop();
 	}
 
 	canGoBack(): boolean {
-		return this.historyIndex > 0;
+		return this.index > 0;
 	}
 
 	canGoForward(): boolean {
-		return this.historyIndex < this.historyStack.length - 1;
+		return this.index < this.history.length - 1;
 	}
 
-	openDevTools(): void {
-		this.events.onError(
-			"DevTools cannot attach to iframe content in fallback mode. " +
-				"Use webview engine when available, or open the file directly in Chrome/Edge.",
-		);
-	}
-
-	closeDevTools(): void {
-		// no-op
-	}
-
-	isDevToolsOpened(): boolean {
+	toggleDevTools(): boolean {
 		return false;
 	}
 
-	toggleDevTools(): void {
-		this.openDevTools();
+	find(): void {
+		new Notice("Find in page needs webview mode.");
 	}
 
-	updateSettings(settings: BrowserPluginSettings): void {
-		this.settings = settings;
+	stopFind(): void {}
+
+	setZoom(): void {}
+
+	print(): void {
+		new Notice("Printing needs webview mode.");
 	}
 
-	getEngineType(): "iframe-blob" {
-		return "iframe-blob";
+	capture(): Promise<ArrayBuffer | null> {
+		return Promise.resolve(null);
+	}
+
+	focus(): void {
+		this.iframe?.focus();
 	}
 
 	destroy(): void {
-		this.revokeBlob();
-		this.iframe?.remove();
+		const iframe = this.iframe;
 		this.iframe = null;
-		this.container = null;
+		iframe?.remove();
 	}
 
-	private pushHistory(url: string): void {
-		if (this.historyIndex < this.historyStack.length - 1) {
-			this.historyStack = this.historyStack.slice(0, this.historyIndex + 1);
-		}
-		this.historyStack.push(url);
-		this.historyIndex = this.historyStack.length - 1;
-	}
-
-	syncLayout(): void {
-		// iframe uses CSS sizing
-	}
-
-	private navigateToHistoryIndex(): void {
-		const url = this.historyStack[this.historyIndex];
+	private show(): void {
+		const url = this.history[this.index];
 		if (!url || !this.iframe) return;
-
 		this.events.onLoadStart();
-		this.events.onLoadingStateChange(true);
-
-		if (/^https?:\/\//i.test(url) || /^file:\/\//i.test(url)) {
-			this.loadDirect(url, false);
-			return;
-		}
-
-		const filePath = url.startsWith("file://")
-			? decodeURIComponent(url.replace(/^file:\/\//, "").replace(/^\/([A-Za-z]:)/, "$1"))
-			: url;
-		const resolved = resolveLocalPath(filePath);
-		if (resolved.type === "error") {
-			this.events.onError(resolved.error ?? "Unknown error");
-			return;
-		}
-
-		this.revokeBlob();
-		this.currentBlobUrl = createBlobUrl(resolved.content ?? "", resolved.mimeType ?? "text/html");
-		this.currentLogicalUrl = resolved.url ?? url;
-		this.iframe.src = this.currentBlobUrl;
-		this.events.onNavigate(this.currentLogicalUrl);
-	}
-
-	private revokeBlob(): void {
-		if (this.currentBlobUrl) {
-			URL.revokeObjectURL(this.currentBlobUrl);
-			this.currentBlobUrl = null;
-		}
-	}
-
-	private updateTitleFromIframe(): void {
-		try {
-			const title = this.iframe?.contentDocument?.title;
-			if (title) this.events.onTitleChange(title);
-		} catch {
-			// cross-origin
-		}
+		this.iframe.src = url;
+		this.events.onNavigate(url, false);
 	}
 }

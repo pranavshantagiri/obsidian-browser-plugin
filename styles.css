@@ -301,15 +301,15 @@
 	align-items: center;
 	gap: 6px;
 	padding: 4px 8px 4px 10px;
+	flex: 1 1 0;
 	max-width: 220px;
-	min-width: 80px;
+	min-width: 96px;
 	height: 32px;
 	border-right: 1px solid var(--background-modifier-border);
 	cursor: pointer;
 	font-size: 12px;
 	color: var(--text-muted);
 	transition: background 0.15s, opacity 0.15s;
-	flex-shrink: 1;
 	position: relative;
 	user-select: none;
 }
@@ -531,7 +531,9 @@
 	font-size: 10px;
 	background: var(--background-modifier-border);
 	flex-shrink: 0;
-	margin-left: 8px;
+	/* Left side: Obsidian's own status bar floats over the right corner. */
+	order: -1;
+	margin-right: 8px;
 }
 
 .local-html-browser-engine-badge.engine-webview {
@@ -634,4 +636,253 @@
 
 .local-html-browser-page-status.is-visible {
 	display: block;
+}
+
+/* One layer per browser tab; hidden layers keep running at full size. */
+.local-html-browser-stage {
+	position: absolute;
+	inset: 0;
+	display: flex;
+}
+
+.local-html-browser-stage.is-hidden {
+	visibility: hidden;
+	pointer-events: none;
+}
+
+.local-html-browser-stage .local-html-browser-webview,
+.local-html-browser-stage .local-html-browser-iframe {
+	display: flex;
+	flex: 1 1 auto;
+	width: 100%;
+	height: 100%;
+	min-height: 0;
+	background: white;
+}
+
+.local-html-browser-overlay {
+	position: absolute;
+	inset: 0;
+	z-index: 1;
+	overflow: auto;
+	padding: 24px;
+	background: var(--background-primary);
+	color: var(--text-normal);
+}
+
+/* Address suggestions */
+.local-html-browser-url-bar {
+	min-width: 0;
+}
+
+.local-html-browser-url-input {
+	min-width: 0;
+}
+
+.local-html-browser-suggestions {
+	display: none;
+	position: absolute;
+	top: 100%;
+	left: 0;
+	right: 0;
+	margin-top: 4px;
+	padding: 4px;
+	z-index: 30;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 6px;
+	background: var(--background-primary);
+	box-shadow: var(--shadow-s);
+}
+
+.local-html-browser-suggestions.is-visible {
+	display: block;
+}
+
+.local-html-browser-suggestion {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 5px 8px;
+	border-radius: 4px;
+	font-size: 13px;
+	cursor: pointer;
+}
+
+.local-html-browser-suggestion:hover,
+.local-html-browser-suggestion.is-selected {
+	background: var(--background-modifier-hover);
+}
+
+.local-html-browser-suggestion svg {
+	display: block;
+	width: 14px;
+	height: 14px;
+	color: var(--text-muted);
+}
+
+.local-html-browser-suggestion-title,
+.local-html-browser-suggestion-url {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.local-html-browser-suggestion-title {
+	flex: 0 1 auto;
+}
+
+.local-html-browser-suggestion-url {
+	flex: 1 1 0;
+	min-width: 60px;
+	color: var(--text-muted);
+	font-size: 12px;
+}
+
+/* Find in page */
+.local-html-browser-find {
+	display: none;
+	align-items: center;
+	gap: 4px;
+	padding: 4px 8px;
+	flex-shrink: 0;
+	background: var(--background-secondary);
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.local-html-browser-find.is-visible {
+	display: flex;
+}
+
+.local-html-browser-find input {
+	flex: 0 1 260px;
+	min-width: 80px;
+	height: 26px;
+}
+
+.local-html-browser-find-count {
+	min-width: 44px;
+	color: var(--text-muted);
+	font-size: 12px;
+	text-align: center;
+}
+
+/* Start page, folders and errors */
+.local-html-browser-start h3 {
+	margin: 24px 0 8px;
+	font-size: 13px;
+	color: var(--text-muted);
+}
+
+.local-html-browser-start-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.local-html-browser-start-actions button {
+	gap: 6px;
+}
+
+.local-html-browser-start-list {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+	gap: 4px;
+}
+
+.local-html-browser-overlay button.local-html-browser-start-item,
+.local-html-browser-overlay button.local-html-browser-folder-item {
+	display: flex;
+	align-items: center;
+	justify-content: flex-start;
+	gap: 8px;
+	min-width: 0;
+	height: auto;
+	padding: 6px 8px;
+	background: transparent;
+	box-shadow: none;
+	color: var(--text-normal);
+	font-size: 13px;
+	text-align: left;
+}
+
+.local-html-browser-overlay button.local-html-browser-start-item:hover,
+.local-html-browser-overlay button.local-html-browser-folder-item:hover {
+	background: var(--background-modifier-hover);
+}
+
+.local-html-browser-overlay svg {
+	display: block;
+	width: 16px;
+	height: 16px;
+	color: var(--text-muted);
+}
+
+.local-html-browser-start-title {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.local-html-browser-folder h2 {
+	margin: 0 0 12px;
+	font-size: 15px;
+	overflow-wrap: anywhere;
+}
+
+.local-html-browser-folder-list {
+	display: flex;
+	flex-direction: column;
+}
+
+.local-html-browser-error-page {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	text-align: center;
+}
+
+.local-html-browser-error-page h2,
+.local-html-browser-error-page p {
+	margin: 0;
+}
+
+.local-html-browser-error-page h2 {
+	font-size: 18px;
+}
+
+.local-html-browser-error-page p {
+	color: var(--text-muted);
+}
+
+.local-html-browser-error-page code {
+	max-width: 100%;
+	overflow-wrap: anywhere;
+	font-size: 12px;
+}
+
+.local-html-browser-overlay .local-html-browser-error-icon svg {
+	width: 32px;
+	height: 32px;
+}
+
+.local-html-browser-error-actions {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 8px;
+	margin-top: 8px;
+}
+
+/* Pinned tabs show only their icon */
+.local-html-browser-tab.is-pinned {
+	min-width: 0;
+	flex: 0 0 auto;
+	padding: 4px 10px;
+}
+
+.local-html-browser-tab.is-pinned:not(.is-renaming) .local-html-browser-tab-title,
+.local-html-browser-tab.is-pinned .local-html-browser-tab-close {
+	display: none;
 }

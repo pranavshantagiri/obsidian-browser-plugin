@@ -1,65 +1,60 @@
 import { SUPPORTED_EXTENSIONS } from "../types";
-import { getPath } from "./electron";
+import { getFs, getPath } from "./electron";
 
-/**
- * Convert a filesystem path to a file:// URL compatible with Chromium.
- * Handles Windows drive letters and UNC paths.
- */
-export function pathToFileUrl(filePath: string): string {
-	const normalized = filePath.replace(/\\/g, "/");
+const DEFAULT_SEARCH_URL = "https://duckduckgo.com/?q=%s";
 
-	if (/^[a-zA-Z]:\//.test(normalized)) {
-		return `file:///${normalized}`;
-	}
-
-	if (normalized.startsWith("//")) {
-		return `file:${normalized}`;
-	}
-
-	if (normalized.startsWith("/")) {
-		return `file://${normalized}`;
-	}
-
-	return `file:///${normalized}`;
+/** Percent-encode a filesystem path for use inside a file:// URL. */
+function encodePath(path: string): string {
+	return encodeURI(path).replace(/#/g, "%23").replace(/\?/g, "%3F");
 }
 
 /**
- * Extract filesystem path from a file:// URL.
+ * Convert a filesystem path to a file:// URL compatible with Chromium.
+ * Handles Windows drive letters, UNC paths, and reserved characters such as "#".
  */
+export function pathToFileUrl(filePath: string): string {
+	const normalized = encodePath(filePath.replace(/\\/g, "/"));
+
+	if (/^[a-zA-Z]:/.test(normalized)) return `file:///${normalized}`;
+	if (normalized.startsWith("//")) return `file:${normalized}`;
+	if (normalized.startsWith("/")) return `file://${normalized}`;
+	return `file:///${normalized}`;
+}
+
+/** Extract the filesystem path from a file:// URL, ignoring any query or hash route. */
 export function fileUrlToPath(url: string): string | null {
-	if (!url.startsWith("file://")) return null;
+	if (!/^file:\/\//i.test(url)) return null;
 
-	let path = url.slice("file://".length);
-
-	// file:///C:/... on Windows
-	if (/^\/[a-zA-Z]:\//.test(path)) {
+	let path = url.slice("file://".length).split(/[?#]/)[0];
+	if (/^\/[a-zA-Z]:/.test(path)) {
 		path = path.slice(1);
+	} else if (path && !path.startsWith("/")) {
+		// file://server/share -> \\server\share
+		path = `//${path}`;
 	}
 
-	return decodeURIComponent(path.replace(/\//g, getPathSeparator()));
+	try {
+		path = decodeURIComponent(path);
+	} catch {
+		// A literal "%" in a hand-typed URL; use the text as it is.
+	}
+	return path.replace(/\//g, getPathSeparator());
 }
 
 /** Get platform-specific path separator. */
 export function getPathSeparator(): string {
-	const pathMod = getPath();
-	return pathMod?.sep ?? "/";
+	return getPath()?.sep ?? "/";
 }
 
-/** Resolve a relative URL against a base file:// URL. */
-export function resolveRelativeUrl(baseUrl: string, relative: string): string {
-	if (/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(relative)) {
-		return relative;
+/** Whether a path exists on disk, and what it is. */
+export function pathKind(path: string): "file" | "directory" | null {
+	try {
+		const stat = getFs()?.statSync(path);
+		if (!stat) return null;
+		return stat.isDirectory() ? "directory" : "file";
+	} catch {
+		return null;
 	}
-
-	const basePath = fileUrlToPath(baseUrl);
-	if (!basePath) return relative;
-
-	const pathMod = getPath();
-	if (!pathMod) return relative;
-
-	const baseDir = pathMod.dirname(basePath);
-	const resolved = pathMod.resolve(baseDir, relative);
-	return pathToFileUrl(resolved);
 }
 
 /** Check if a path has a supported browser extension. */
@@ -68,87 +63,107 @@ export function isSupportedFile(filePath: string): boolean {
 	return SUPPORTED_EXTENSIONS.some((ext) => lower.endsWith(ext));
 }
 
-/** Check if path points to a directory (heuristic without fs). */
-export function looksLikeDirectory(filePath: string): boolean {
-	const lower = filePath.toLowerCase();
-	return !SUPPORTED_EXTENSIONS.some((ext) => lower.endsWith(ext));
-}
-
 /** Generate a unique ID for tabs, bookmarks, etc. */
 export function generateId(): string {
 	return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
-/** Normalize user-entered URL or path into a loadable URL. */
-export function normalizeInputToUrl(input: string): string {
-	const trimmed = input.trim();
+/**
+ * Turn a typed path into a URL. "#" and "?" are ambiguous: they may be part of a
+ * file name (C#/x.html) or start a route (index.html#/today), so ask the disk.
+ */
+function typedPathToUrl(path: string): string {
+	if (pathKind(path) === null) {
+		for (let i = 0; i < path.length; i++) {
+			if (path[i] !== "#" && path[i] !== "?") continue;
+			if (pathKind(path.slice(0, i)) === "file") {
+				return pathToFileUrl(path.slice(0, i)) + path.slice(i);
+			}
+		}
+	}
+	return pathToFileUrl(path);
+}
+
+export interface NormalizeOptions {
+	/** Search template containing %s. Empty disables searching from the address bar. */
+	searchUrl?: string;
+	/** Folder that relative paths are resolved against (the vault). */
+	basePath?: string;
+}
+
+/** Normalize user-entered text into a loadable URL. Returns "" when it is not loadable. */
+export function normalizeInputToUrl(input: string, options: NormalizeOptions = {}): string {
+	const trimmed = input.trim().replace(/^"(.*)"$/, "$1");
 	if (!trimmed) return "";
 
+	if (/^(https?|blob|data|about):/i.test(trimmed)) return trimmed;
+
 	if (/^file:\/\//i.test(trimmed)) {
+		if (trimmed.includes("#")) {
+			const path = fileUrlToPath(trimmed);
+			const whole = fileUrlToPath(trimmed.replace(/#/g, "%23"));
+			if (path && whole && pathKind(path) !== "file" && pathKind(whole) !== null) {
+				return pathToFileUrl(whole);
+			}
+		}
 		return trimmed;
 	}
 
-	if (/^https?:\/\//i.test(trimmed)) {
-		return trimmed;
+	// Windows drive, UNC, and POSIX absolute paths
+	if (/^[a-zA-Z]:[\\/]/.test(trimmed) || trimmed.startsWith("\\\\") || trimmed.startsWith("/")) {
+		return typedPathToUrl(trimmed);
 	}
 
-	// Windows/UNC paths
-	if (/^[a-zA-Z]:[\\/]/.test(trimmed) || trimmed.startsWith("\\\\")) {
-		return pathToFileUrl(trimmed);
+	// Local dev servers: localhost:3000, 127.0.0.1:5173/app
+	if (/^(localhost|127(?:\.\d+){3}|\[::1\])(:\d+)?([/?#]|$)/i.test(trimmed)) {
+		return `http://${trimmed}`;
 	}
 
-	// Domain-like input: google.com, google.com.in, www.example.com/path
-	if (looksLikeWebHost(trimmed)) {
-		return `https://${trimmed}`;
+	if (options.basePath) {
+		const candidate = `${options.basePath}/${trimmed}`.replace(/\\/g, "/");
+		if (pathKind(candidate.split(/[?#]/)[0]) !== null || pathKind(candidate) !== null) {
+			return typedPathToUrl(candidate);
+		}
 	}
 
-	// Treat as filesystem path
+	if (looksLikeWebHost(trimmed)) return `https://${trimmed}`;
+
+	const template = options.searchUrl ?? "";
+	if (template) {
+		const query = encodeURIComponent(trimmed);
+		return template.includes("%s") ? template.replace("%s", () => query) : template + query;
+	}
+
 	return pathToFileUrl(trimmed);
 }
 
 /** Heuristic: hostname vs local file like index.html / photo.png. */
 function looksLikeWebHost(input: string): boolean {
-	if (input.includes("\\") || input.includes(" ") || input.startsWith(".")) return false;
-	if (/^[a-zA-Z]:/.test(input)) return false;
+	if (/[\\\s]/.test(input) || input.startsWith(".")) return false;
 
-	const hostPart = input.split(/[/?#]/)[0];
-	if (!hostPart.includes(".")) return false;
+	const hostPart = input.split(/[/?#]/)[0].replace(/:\d+$/, "");
+	if (/^\d{1,3}(\.\d{1,3}){3}$/.test(hostPart)) return true;
 
 	// Single-dot file names (index.html, logo.png) are local files, not hosts.
-	if (isSupportedFile(hostPart) && hostPart.split(".").length === 2) {
-		return false;
+	if (isSupportedFile(hostPart) && hostPart.split(".").length === 2) return false;
+
+	return /^(?:[\w-]+\.)+[a-zA-Z]{2,}$/.test(hostPart);
+}
+
+/** True for http(s) URLs that leave this machine. */
+export function isExternalUrl(url: string): boolean {
+	if (!/^https?:\/\//i.test(url)) return false;
+	try {
+		const host = new URL(url).hostname.toLowerCase();
+		const loopback =
+			host === "localhost" ||
+			host.endsWith(".localhost") ||
+			host === "[::1]" ||
+			/^127(\.\d+){3}$/.test(host);
+		return !loopback;
+	} catch {
+		return true;
 	}
-
-	return /^(?:[\w-]+\.)+[a-zA-Z]{2,}$/.test(hostPart) || /^www\./i.test(hostPart);
 }
 
-/** Get directory listing HTML for a local folder (simple index). */
-export function buildDirectoryListingHtml(dirPath: string, entries: string[]): string {
-	const links = entries
-		.map((entry) => {
-			const full = `${dirPath.replace(/\\/g, "/")}/${entry}`.replace(/\/+/g, "/");
-			const href = pathToFileUrl(full);
-			return `<li><a href="${href}">${entry}</a></li>`;
-		})
-		.join("\n");
-
-	return `<!DOCTYPE html>
-<html>
-<head>
-<meta charset="utf-8">
-<title>Index of ${dirPath}</title>
-<style>
-body { font-family: system-ui, sans-serif; margin: 2rem; }
-h1 { font-size: 1.25rem; }
-ul { list-style: none; padding: 0; }
-li { padding: 0.25rem 0; }
-a { color: var(--text-accent, #7c3aed); text-decoration: none; }
-a:hover { text-decoration: underline; }
-</style>
-</head>
-<body>
-<h1>Index of ${dirPath}</h1>
-<ul>${links}</ul>
-</body>
-</html>`;
-}
+export { DEFAULT_SEARCH_URL };

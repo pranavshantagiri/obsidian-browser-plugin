@@ -1,7 +1,6 @@
 import { nodeInstanceOf } from "./obsidian-compat";
 
 interface ObsidianWindowHost {
-	createDiv(): HTMLElement;
 	createEl(tag: string, o?: Record<string, string | number | boolean | undefined>): HTMLElement;
 }
 
@@ -26,12 +25,7 @@ export function getViewContentContainer(containerEl: HTMLElement): HTMLElement {
 	return child;
 }
 
-/** Create a root container element via Obsidian's DOM helpers. */
-export function createRootDiv(): HTMLElement {
-	return getObsidianWin(getActiveDocument()).createDiv();
-}
-
-/** Create a custom or standard element via Obsidian's DOM helpers. */
+/** Create a detached element in the focused window. Never attach it to a view: it may be the wrong window. */
 export function createElement(tag: string): HTMLElement {
 	return getObsidianWin(getActiveDocument()).createEl(tag);
 }
