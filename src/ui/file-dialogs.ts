@@ -1,13 +1,6 @@
 import { getElectron } from "../utils/electron";
 import { createElement } from "../utils/dom";
 
-/**
- * Simple download manager tracking browser download events.
- */
-export class DownloadManager {
-	// Reserved for future download UI wiring.
-}
-
 function getElectronFilePath(file: File): string {
 	if ("path" in file) {
 		const pathValue = (file as File & { path?: unknown }).path;

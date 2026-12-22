@@ -66,18 +66,17 @@ export class TabManager {
 	}
 
 	closeOtherTabs(keepTabId: string): void {
-		const keep = this.tabs.find((t) => t.id === keepTabId);
-		if (!keep) return;
+		if (!this.tabs.some((t) => t.id === keepTabId)) return;
 
 		for (const tab of this.tabs) {
-			if (tab.id === keepTabId) continue;
+			if (tab.id === keepTabId || tab.pinned) continue;
 			this.closedTabs.unshift({ tab: { ...tab }, closedAt: Date.now() });
 		}
 		if (this.closedTabs.length > this.maxClosedTabs) {
 			this.closedTabs.splice(this.maxClosedTabs);
 		}
 
-		this.tabs = [keep];
+		this.tabs = this.tabs.filter((tab) => tab.id === keepTabId || tab.pinned);
 		this.activeTabId = keepTabId;
 		this.notify();
 	}
@@ -86,7 +85,9 @@ export class TabManager {
 		const index = this.tabs.findIndex((t) => t.id === tabId);
 		if (index === -1 || index >= this.tabs.length - 1) return;
 
-		const removed = this.tabs.splice(index + 1);
+		const removed = this.tabs.filter((tab, i) => i > index && !tab.pinned);
+		this.tabs = this.tabs.filter((tab) => !removed.includes(tab));
+		if (!this.tabs.some((tab) => tab.id === this.activeTabId)) this.activeTabId = tabId;
 		for (const tab of removed) {
 			this.closedTabs.unshift({ tab: { ...tab }, closedAt: Date.now() });
 		}
@@ -133,6 +134,19 @@ export class TabManager {
 		this.updateTab(tabId, { customTitle: undefined, titlePinned: false });
 	}
 
+	/** Pin or unpin. Pinned tabs are kept together at the start. */
+	togglePin(tabId: string): void {
+		const tab = this.tabs.find((t) => t.id === tabId);
+		if (!tab) return;
+		tab.pinned = !tab.pinned;
+		this.sortPinned();
+		this.notify();
+	}
+
+	private sortPinned(): void {
+		this.tabs = [...this.tabs.filter((tab) => tab.pinned), ...this.tabs.filter((tab) => !tab.pinned)];
+	}
+
 	moveTab(fromIndex: number, toIndex: number): void {
 		if (fromIndex === toIndex) return;
 		if (fromIndex < 0 || fromIndex >= this.tabs.length) return;
@@ -140,6 +154,7 @@ export class TabManager {
 
 		const [tab] = this.tabs.splice(fromIndex, 1);
 		this.tabs.splice(toIndex, 0, tab);
+		this.sortPinned();
 		this.notify();
 	}
 
@@ -184,6 +199,7 @@ export class TabManager {
 				favicon: tab.favicon || undefined,
 				customTitle: tab.customTitle,
 				titlePinned: tab.titlePinned,
+				pinned: tab.pinned,
 			});
 		}
 
@@ -204,6 +220,7 @@ export class TabManager {
 			title: tab.title || tab.url,
 			customTitle: tab.customTitle,
 			titlePinned: tab.titlePinned,
+			pinned: tab.pinned,
 			favicon: tab.favicon ?? "",
 			isLoading: false,
 			canGoBack: false,

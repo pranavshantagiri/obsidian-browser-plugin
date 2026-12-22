@@ -1,77 +1,91 @@
 import { setIcon } from "obsidian";
-import { createRootDiv } from "../utils/dom";
-import { nodeInstanceOf } from "../utils/obsidian-compat";
+import { AddressSuggest, type Suggestion } from "./address-suggest";
 
-/** Toolbar button definitions and factory. */
 export interface ToolbarCallbacks {
 	onBack: () => void;
 	onForward: () => void;
-	onReload: () => void;
-	onHardReload: () => void;
+	onReload: (ignoreCache: boolean) => void;
 	onStop: () => void;
 	onHome: () => void;
-	onNavigate: (url: string) => void;
-	onOpenFile: () => void;
-	onOpenFolder: () => void;
+	onNavigate: (input: string) => void;
 	onToggleBookmark: () => void;
 	onToggleHistory: () => void;
-	onToggleDevTools: () => void;
-	onNewTab: () => void;
-	onOpenAsPage: () => void;
-	onSaveAsNote: () => void;
+	onMenu: (event: MouseEvent) => void;
+	getSuggestions: (query: string) => Suggestion[];
 }
 
+/** Navigation buttons, address bar and overflow menu. */
 export class Toolbar {
 	readonly el: HTMLElement;
 	private urlInput: HTMLInputElement;
-	private loadingIndicator: HTMLElement;
+	private backBtn: HTMLButtonElement;
+	private forwardBtn: HTMLButtonElement;
+	private reloadBtn: HTMLButtonElement;
 	private bookmarkBtn: HTMLButtonElement;
+	private loading = false;
+	private url = "";
 
-	constructor(callbacks: ToolbarCallbacks) {
-		this.el = createRootDiv();
-		this.el.className = "local-html-browser-toolbar";
+	constructor(parent: HTMLElement, callbacks: ToolbarCallbacks) {
+		this.el = parent.createDiv({ cls: "local-html-browser-toolbar" });
 
-		const navGroup = this.el.createDiv({ cls: "local-html-browser-nav-group" });
-
-		this.createNavButton(navGroup, "arrow-left", "Back", callbacks.onBack);
-		this.createNavButton(navGroup, "arrow-right", "Forward", callbacks.onForward);
-		this.createNavButton(navGroup, "rotate-cw", "Reload", callbacks.onReload);
-		this.createNavButton(navGroup, "refresh-cw", "Hard Reload", callbacks.onHardReload);
-		this.createNavButton(navGroup, "square", "Stop", callbacks.onStop);
-		this.createNavButton(navGroup, "home", "Home", callbacks.onHome);
+		const nav = this.el.createDiv({ cls: "local-html-browser-nav-group" });
+		this.backBtn = this.addButton(nav, "arrow-left", "Back", callbacks.onBack);
+		this.forwardBtn = this.addButton(nav, "arrow-right", "Forward", callbacks.onForward);
+		this.reloadBtn = this.addButton(nav, "rotate-cw", "Reload", (event) => {
+			if (this.loading) callbacks.onStop();
+			else callbacks.onReload(event.shiftKey);
+		});
+		this.addButton(nav, "home", "Home", callbacks.onHome);
+		this.backBtn.disabled = true;
+		this.forwardBtn.disabled = true;
 
 		const urlBar = this.el.createDiv({ cls: "local-html-browser-url-bar" });
-		this.loadingIndicator = urlBar.createDiv({ cls: "local-html-browser-loading-indicator" });
-
+		urlBar.createDiv({ cls: "local-html-browser-loading-indicator" });
 		this.urlInput = urlBar.createEl("input", {
 			type: "text",
 			cls: "local-html-browser-url-input",
-			attr: { placeholder: "Enter file:// path or URL..." },
+			attr: { placeholder: "Search, or enter a path or address", spellcheck: "false", "aria-label": "Address" },
 		});
-
-		this.urlInput.addEventListener("keydown", (e) => {
-			if (e.key === "Enter") {
-				callbacks.onNavigate(this.urlInput.value);
+		const suggest = new AddressSuggest(urlBar, this.urlInput, callbacks.getSuggestions, (value) => {
+			this.urlInput.blur();
+			callbacks.onNavigate(value);
+		});
+		this.urlInput.addEventListener("focus", () => this.urlInput.select());
+		this.urlInput.addEventListener("keydown", (event) => {
+			if (event.isComposing || suggest.handleKey(event)) return;
+			if (event.key === "Enter") {
+				const value = this.urlInput.value;
+				suggest.close();
+				this.urlInput.blur();
+				callbacks.onNavigate(value);
+			} else if (event.key === "Escape") {
+				this.urlInput.value = this.url;
+				this.urlInput.blur();
 			}
 		});
 
-		const actionGroup = this.el.createDiv({ cls: "local-html-browser-action-group" });
-		this.createNavButton(actionGroup, "folder-open", "Open File", callbacks.onOpenFile);
-		this.createNavButton(actionGroup, "folder", "Open Folder", callbacks.onOpenFolder);
-		this.bookmarkBtn = this.createNavButton(actionGroup, "bookmark", "Bookmark", callbacks.onToggleBookmark);
-		this.createNavButton(actionGroup, "history", "History", callbacks.onToggleHistory);
-		this.createNavButton(actionGroup, "layout", "Open as page", callbacks.onOpenAsPage);
-		this.createNavButton(actionGroup, "file-plus", "Save as note", callbacks.onSaveAsNote);
-		this.createNavButton(actionGroup, "code", "DevTools", callbacks.onToggleDevTools);
-		this.createNavButton(actionGroup, "plus", "New Tab", callbacks.onNewTab);
+		const actions = this.el.createDiv({ cls: "local-html-browser-action-group" });
+		this.bookmarkBtn = this.addButton(actions, "star", "Bookmark this page", callbacks.onToggleBookmark);
+		this.addButton(actions, "history", "History", callbacks.onToggleHistory);
+		this.addButton(actions, "more-vertical", "More", callbacks.onMenu);
 	}
 
 	setUrl(url: string): void {
-		this.urlInput.value = url;
+		this.url = url;
+		// Do not overwrite what the user is typing.
+		if (this.urlInput.ownerDocument.activeElement !== this.urlInput) this.urlInput.value = url;
+	}
+
+	focusAddress(): void {
+		this.urlInput.focus();
 	}
 
 	setLoading(loading: boolean): void {
+		if (loading === this.loading) return;
+		this.loading = loading;
 		this.el.toggleClass("is-loading", loading);
+		setIcon(this.reloadBtn, loading ? "x" : "rotate-cw");
+		this.reloadBtn.setAttribute("aria-label", loading ? "Stop" : "Reload");
 	}
 
 	setBookmarked(bookmarked: boolean): void {
@@ -79,22 +93,19 @@ export class Toolbar {
 	}
 
 	setNavState(canBack: boolean, canForward: boolean): void {
-		const buttons = this.el.querySelectorAll(".local-html-browser-nav-group button");
-		const backBtn = buttons[0];
-		const forwardBtn = buttons[1];
-		if (nodeInstanceOf(backBtn, HTMLButtonElement)) backBtn.disabled = !canBack;
-		if (nodeInstanceOf(forwardBtn, HTMLButtonElement)) forwardBtn.disabled = !canForward;
+		this.backBtn.disabled = !canBack;
+		this.forwardBtn.disabled = !canForward;
 	}
 
-	private createNavButton(
+	private addButton(
 		parent: HTMLElement,
 		icon: string,
-		title: string,
-		onClick: () => void,
+		label: string,
+		onClick: (event: MouseEvent) => void,
 	): HTMLButtonElement {
-		const btn = parent.createEl("button", { cls: "local-html-browser-btn", attr: { title } });
-		setIcon(btn, icon);
-		btn.addEventListener("click", onClick);
-		return btn;
+		const button = parent.createEl("button", { cls: "local-html-browser-btn", attr: { "aria-label": label } });
+		setIcon(button, icon);
+		button.addEventListener("click", onClick);
+		return button;
 	}
 }

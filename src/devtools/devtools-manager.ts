@@ -1,47 +1,16 @@
 import type { ConsoleMessage } from "../types";
 import { Logger } from "../utils/logger";
 
-const log = new Logger("devtools");
+const log = new Logger("page");
 
-/**
- * Manages DevTools integration and console log forwarding.
- */
+/** Forwards page warnings and errors to Obsidian's console. */
 export class DevToolsManager {
-	private consoleMessages: ConsoleMessage[] = [];
-	private readonly maxMessages = 200;
+	constructor(private isEnabled: () => boolean) {}
 
-	constructor(private forwardToObsidian: boolean) {}
-
-	handleConsoleMessage(msg: ConsoleMessage): void {
-		this.consoleMessages.unshift(msg);
-		if (this.consoleMessages.length > this.maxMessages) {
-			this.consoleMessages.pop();
-		}
-
-		if (this.forwardToObsidian) {
-			const prefix = `[Browser Console:${msg.level}] ${msg.source}:${msg.line}`;
-			switch (msg.level) {
-				case "error":
-					log.error(prefix, msg.message);
-					break;
-				case "warn":
-					log.warn(prefix, msg.message);
-					break;
-				default:
-					break;
-			}
-		}
-	}
-
-	getConsoleMessages(): ConsoleMessage[] {
-		return [...this.consoleMessages];
-	}
-
-	clearConsole(): void {
-		this.consoleMessages = [];
-	}
-
-	setForwardLogs(enabled: boolean): void {
-		this.forwardToObsidian = enabled;
+	handleConsoleMessage(message: ConsoleMessage): void {
+		if (!this.isEnabled()) return;
+		const origin = `${message.source}:${message.line}`;
+		if (message.level === "error") log.error(message.message, origin);
+		else if (message.level === "warn") log.warn(message.message, origin);
 	}
 }

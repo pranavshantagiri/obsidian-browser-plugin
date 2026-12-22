@@ -1,144 +1,101 @@
 # Local HTML Browser
 
-An Obsidian plugin that opens local HTML in a real browser pane — not a preview iframe in a note, but something closer to opening the file in Chrome.
+A browser inside Obsidian. It opens local HTML files the way Chrome does, with relative paths, JavaScript modules and storage all working, and it opens websites and `localhost` too.
 
-I built it because I run a local HTML app for daily tasks off `file://` on my drive. I wanted it inside Obsidian so I wasn’t switching to a separate browser all day. Most plugins either embed HTML in a note or run it in a sandboxed iframe. I needed relative paths, JavaScript, and storage to work the way they do when you open the file normally.
+I built it because I run a local HTML app for daily tasks off `file://` and wanted it inside Obsidian instead of in a separate browser. It has since grown into a general browser pane.
 
-The plugin uses Electron’s `<webview>` when Obsidian allows it. If webview isn’t available, it falls back to an iframe (SPAs and some local paths won’t work as well there).
-
-**Desktop only.** Mobile Obsidian doesn’t expose webview.
-
----
+**Desktop only.** Requires **Obsidian 1.12.7 or newer**.
 
 ## Install
 
-From source:
+Download `main.js`, `manifest.json` and `styles.css` from the [latest release](https://github.com/pranavshantagiri/obsidian-browser-plugin/releases/latest) into:
+
+```
+<your vault>/.obsidian/plugins/local-html-browser/
+```
+
+Then enable **Local HTML Browser** under Settings → Community plugins. The globe icon in the ribbon opens the browser.
+
+With [BRAT](https://github.com/TfTHacker/obsidian42-brat), add `pranavshantagiri/obsidian-browser-plugin`.
+
+## Using it
+
+The address bar takes any of these:
+
+| Type | Example |
+|---|---|
+| A file or folder path | `C:\Projects\my-app\index.html` |
+| A path inside the vault | `site/index.html` |
+| An address | `example.com`, `localhost:3000`, `file:///C:/app/index.html#/today` |
+| Words | Goes to your search engine (DuckDuckGo unless you change it) |
+
+It suggests bookmarks and visited pages as you type. Folders open as a file list, and Markdown files as a rendered preview.
+
+Each tab keeps its own page and history, so switching tabs does not reload anything. Links that ask for a new window open in a new tab.
+
+### Shortcuts
+
+These work while the browser pane has focus, including when you are typing in a page. On macOS, use Cmd instead of Ctrl, except for Ctrl+Tab.
+
+| Keys | Action |
+|---|---|
+| Ctrl+T / Ctrl+W / Ctrl+Shift+T | New tab / close tab / reopen closed tab |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
+| Ctrl+L | Address bar |
+| Ctrl+F | Find in page |
+| Ctrl+R or F5 / Ctrl+Shift+R | Reload / hard reload |
+| Alt+Left / Alt+Right (not macOS) | Back / forward |
+| Ctrl + `+` / `-` / `0` | Zoom in / out / reset |
+| Ctrl+click or middle-click a link | Open in a new tab |
+
+Right-click a tab to pin, duplicate or rename it.
+
+### Pages as notes
+
+- **Open as page** gives a page its own Obsidian tab, without browser controls.
+- **Save as note** writes a `.webpage` note to `Browser Pages/` that opens the live page again:
+
+  ```yaml
+  ---
+  url: file:///C:/Projects/my-app/index.html
+  title: Daily Tasks
+  ---
+  ```
+
+- A normal Markdown note opens as a live page if its properties include `browser-page: true` and a `url`.
+- `.html` files in the vault open as live pages when you click them.
+- **Copy Markdown link** and **Save screenshot to vault** help bring pages into your notes.
+
+These are in the browser's **⋮** menu and in the command palette (search for "Browser:").
+
+## Privacy and security
+
+- Websites run with normal browser security. They cannot open or read your local files.
+- Pages have to ask before using your camera, microphone, location or clipboard. The answer lasts until Obsidian closes. Notifications are always off.
+- **Allow local file access** relaxes security for local pages only, so that modules and data files load. A local page can then read other files on your computer, so only open local HTML you trust.
+- **Block external internet** stops all web traffic from the browser, including requests made by local pages. `localhost` still works.
+- **Incognito mode** keeps cookies and storage in memory and does not record history or tabs.
+- **Clear browsing data** removes cookies, cache and page storage. This includes data saved by your local HTML apps.
+
+The plugin itself sends nothing anywhere.
+
+## Troubleshooting
+
+- **The page can't find its files:** turn on **Allow local file access**.
+- **Auto-refresh does nothing:** both **Auto refresh** and **Watch file changes** must be on. Only local pages refresh.
+- **The status bar says "Iframe Fallback":** webviews are not available in your Obsidian. Many sites and apps will not load. Settings → Compatibility has a report.
+
+`sample-vault/browser-test/` is a small site for trying things out.
+
+## Development
 
 ```bash
 npm install
-npm run build
+npm run dev     # rebuild on change
+npm run check   # lint, tests, type check and build
 ```
 
-Copy these into your vault:
-
-```
-.obsidian/plugins/local-html-browser/
-  main.js
-  manifest.json
-  styles.css
-```
-
-Enable **Local HTML Browser** under Community plugins. The globe icon in the ribbon opens the browser.
-
-Requires **Obsidian 1.12.7+**.
-
----
-
-## Basic use
-
-Paste a path or URL in the address bar, or use the folder/file buttons on the toolbar:
-
-```
-file:///C:/Projects/my-app/index.html
-```
-
-You can also type a hostname (`example.com`) and it will open over HTTPS.
-
-Set a **Home URL** in settings if you always open the same page.
-
-### Page tabs
-
-If you want just the page without browser chrome:
-
-1. Open the page in the full browser view
-2. Click the layout icon on the toolbar (or run **Browser: Open as page**)
-
-It opens as its own Obsidian tab. Save a `.webpage` note to `Browser Pages/` with the file-plus icon:
-
-```yaml
----
-url: file:///C:/Projects/my-app/index.html
-title: Daily Tasks
----
-```
-
-Open that file later and it loads straight back.
-
-### Tabs and shortcuts
-
-- **Ctrl+T** — new tab  
-- **Ctrl+W** — close tab  
-- **Ctrl+Shift+T** — reopen closed tab  
-- **Ctrl+Tab** — switch tabs  
-- **F2** or double-click — rename tab  
-- Middle-click a tab to close it  
-
-History is under the clock icon on the toolbar.
-
----
-
-## Settings worth knowing
-
-| Setting | What it does |
-|--------|----------------|
-| **Allow local file access** | Required for `file://` and relative assets. Off = stricter web security. |
-| **Restore session on startup** | Reopens your last tabs when Obsidian starts. Turn off if reopening too many tabs uses too much memory. |
-| **Max tabs to restore** | Caps how many tabs come back (default 5). |
-| **Clear saved session** | Forgets saved tabs without wiping history or bookmarks. |
-| **Auto refresh** + **Watch file changes** | Reload when you save files on disk. |
-| **Block external internet** | Keeps navigation on local files only. |
-
-Full list under **Settings → Local HTML Browser**. The **Compatibility** section shows whether webview is available on your install.
-
----
-
-## Commands
-
-A few useful ones from the command palette:
-
-- **Browser: Open local HTML browser**
-- **Browser: Show history**
-- **Browser: Clear history**
-- **Browser: Open as page**
-- **Browser: Rename tab**
-
----
-
-## When something breaks
-
-**Status bar says Iframe Fallback** — webview isn’t available on this Obsidian build. Check Settings → Compatibility. Local SPAs usually need webview.
-
-**Blank page, spinner won’t stop** — update to 1.2.0+. If it persists, try **Clear saved session** and reload.
-
-**Relative paths don’t resolve** — enable **Allow local file access**.
-
-**DevTools** — only in webview mode (code icon on toolbar).
-
-**Auto-refresh** — both **Auto refresh** and **Watch file changes** need to be on.
-
-There’s a small test site in `sample-vault/browser-test/` if you want something local to poke at.
-
----
-
-## Community plugin listing
-
-If you’re submitting or updating the community plugins index, use the same id and author as `manifest.json`:
-
-```json
-{
-  "id": "local-html-browser",
-  "name": "Local HTML Browser",
-  "author": "pranavshantagiri",
-  "description": "A browser pane inside Obsidian for local HTML files, with tabs, history, and optional web URLs.",
-  "repo": "pranavshantagiri/Obsidian_browser_plugin"
-}
-```
-
-Release tags must match the version in `manifest.json`. Attach `main.js`, `manifest.json`, and `styles.css` to each GitHub release.
-
-Plugin id rules: lowercase and hyphens only, no `obsidian` in the id, don’t end with `plugin`.
-
----
+To release: update `RELEASE_NOTES.md`, run `npm version <x.y.z> --no-git-tag-version`, commit, then push a tag equal to the version. GitHub Actions builds and publishes the release.
 
 ## License
 
