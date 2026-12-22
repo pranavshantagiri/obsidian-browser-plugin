@@ -1,10 +1,12 @@
 /** Rendering backend used by the browser engine. */
-export type BrowserEngineType = "webview" | "iframe-blob" | "iframe-file" | "unavailable";
+export type BrowserEngineType = "webview" | "iframe-blob" | "unavailable";
 
 /** Security and behavior settings persisted by the plugin. */
 export interface BrowserPluginSettings {
 	/** Default home page URL (file:// or empty). */
 	homeUrl: string;
+	/** Search template for the address bar; %s is the query. Empty turns searching off. */
+	searchUrl: string;
 	/** Enable JavaScript execution in the browser. */
 	enableJavaScript: boolean;
 	/** Allow loading local file:// resources. */
@@ -43,6 +45,7 @@ export interface BrowserPluginSettings {
 
 export const DEFAULT_SETTINGS: BrowserPluginSettings = {
 	homeUrl: "",
+	searchUrl: "https://duckduckgo.com/?q=%s",
 	enableJavaScript: true,
 	allowLocalFileAccess: true,
 	sandboxMode: false,
@@ -84,6 +87,8 @@ export interface BrowserTab {
 	customTitle?: string;
 	/** When true, page title changes do not replace the tab label. */
 	titlePinned?: boolean;
+	/** Pinned tabs stay first and cannot be closed by accident. */
+	pinned?: boolean;
 	favicon: string;
 	isLoading: boolean;
 	canGoBack: boolean;
@@ -123,18 +128,6 @@ export interface ClosedTabSnapshot {
 	closedAt: number;
 }
 
-/** Download item tracked by the download manager. */
-export interface DownloadItem {
-	id: string;
-	url: string;
-	filename: string;
-	path: string;
-	state: "progressing" | "completed" | "cancelled" | "interrupted";
-	receivedBytes: number;
-	totalBytes: number;
-	startedAt: number;
-}
-
 /** Console message forwarded from webview. */
 export interface ConsoleMessage {
 	level: "log" | "warn" | "error" | "info" | "debug";
@@ -142,20 +135,6 @@ export interface ConsoleMessage {
 	source: string;
 	line: number;
 	timestamp: number;
-}
-
-/** Events emitted by the browser engine. */
-export interface BrowserEngineEvents {
-	onLoadStart: () => void;
-	onLoadStop: () => void;
-	onNavigate: (url: string) => void;
-	onTitleChange: (title: string) => void;
-	onFaviconChange: (favicon: string) => void;
-	onLoadingStateChange: (isLoading: boolean) => void;
-	onCanNavigateChange: (canGoBack: boolean, canGoForward: boolean) => void;
-	onConsoleMessage: (msg: ConsoleMessage) => void;
-	onNewWindow: (url: string) => void;
-	onError: (message: string) => void;
 }
 
 /** Supported file extensions for opening. */
@@ -211,6 +190,7 @@ export interface PersistedTab {
 	favicon?: string;
 	customTitle?: string;
 	titlePinned?: boolean;
+	pinned?: boolean;
 }
 
 /** Workspace / plugin session snapshot for the browser view. */
@@ -243,6 +223,7 @@ export function parseBrowserViewState(state: unknown): BrowserViewState | null {
 			favicon: typeof tab.favicon === "string" ? tab.favicon : undefined,
 			customTitle: typeof tab.customTitle === "string" ? tab.customTitle : undefined,
 			titlePinned: tab.titlePinned === true,
+			pinned: tab.pinned === true,
 		});
 	}
 	if (tabs.length === 0) return null;

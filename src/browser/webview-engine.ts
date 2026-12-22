@@ -1,15 +1,15 @@
-import type { BrowserEngineEvents, BrowserPluginSettings } from "../types";
-import { buildWebPreferences } from "./compatibility";
+import { Platform } from "obsidian";
 import { Logger } from "../utils/logger";
-import { createElement } from "../utils/dom";
-import { setElementCssProps } from "../utils/obsidian-compat";
+import { generateId } from "../utils/paths";
+import type { BrowserEngine, EngineEvents } from "./engine";
+import { buildGuestScript, parseGuestMessage } from "./guest-script";
 
 const log = new Logger("webview");
 
-const STUCK_LOAD_TIMEOUT_MS = 8000;
+/** How long Obsidian gets to commit a file:// navigation before it counts as blocked. */
+const BLOCKED_NAVIGATION_MS = 150;
 
-/** Electron webview element with typed methods. */
-export interface WebviewElement extends HTMLElement {
+interface WebviewElement extends HTMLElement {
 	src: string;
 	canGoBack(): boolean;
 	canGoForward(): boolean;
@@ -17,374 +17,262 @@ export interface WebviewElement extends HTMLElement {
 	goForward(): void;
 	reload(): void;
 	reloadIgnoringCache(): void;
+	clearHistory(): void;
 	stop(): void;
-	getTitle(): string;
-	getURL(): string;
 	openDevTools(): void;
 	closeDevTools(): void;
 	isDevToolsOpened(): boolean;
 	executeJavaScript(code: string): Promise<unknown>;
-	insertCSS(css: string): void;
-	setUserAgent(userAgent: string): void;
+	findInPage(text: string, options: { forward: boolean; findNext: boolean }): number;
+	stopFindInPage(action: "clearSelection"): void;
+	setZoomFactor(factor: number): void;
+	print(): Promise<void>;
+	capturePage(): Promise<{ toPNG(): Uint8Array }>;
 }
 
-/**
- * Chromium webview-based browser engine.
- */
-export class WebviewEngine {
+export interface WebviewOptions {
+	partition: string;
+	webPreferences: string;
+	userAgent: string;
+}
+
+/** Chromium engine built on Electron's <webview>. */
+export class WebviewEngine implements BrowserEngine {
+	readonly type = "webview";
 	private webview: WebviewElement | null = null;
-	private container: HTMLElement | null = null;
-	private partition: string;
-	private resizeObserver: ResizeObserver | null = null;
-	private boundHandlers: Array<{ event: string; handler: EventListener }> = [];
-	private hasStartedLoad = false;
-	private isAttached = false;
-	private pendingSrc: string | null = null;
-	private stuckTimer: number | null = null;
-	onStuck?: () => void;
+	private readonly token = `local-html-browser:${generateId()}:`;
+	private ready = false;
+	private hostNavigation = false;
+	private clearOnCommit = false;
+	private blockedTimer: number | null = null;
+	private zoom = 1;
 
-	constructor(
-		private settings: BrowserPluginSettings,
-		private events: BrowserEngineEvents,
-	) {
-		this.partition = settings.incognitoMode
-			? `persist:local-html-browser-incognito-${Date.now()}`
-			: "persist:local-html-browser";
-	}
+	constructor(private options: WebviewOptions, private events: EngineEvents) {}
 
-	mount(container: HTMLElement): boolean {
-		try {
-			this.container = container;
-			container.addClass("local-html-browser-engine-container");
-
-			const webview = createElement("webview") as WebviewElement;
-			webview.className = "local-html-browser-webview";
-			webview.setAttribute("allowpopups", "");
-			webview.setAttribute("partition", this.partition);
-			webview.setAttribute("webpreferences", buildWebPreferences(this.settings, false));
-
-			this.attachEventListeners(webview);
-			container.appendChild(webview);
-			this.webview = webview;
-
-			this.resizeObserver = new ResizeObserver(() => this.syncWebviewSize());
-			this.resizeObserver.observe(container);
-
-			window.requestAnimationFrame(() => this.syncWebviewSize());
-
-			log.warn("Webview mounted.");
-			return true;
-		} catch (e) {
-			log.error("Failed to mount webview", e);
-			this.events.onError(`Webview mount failed: ${e instanceof Error ? e.message : String(e)}`);
-			return false;
-		}
+	mount(container: HTMLElement): void {
+		// Create it in the window that will show it. A webview made in another window (such as
+		// Obsidian's settings window) crashes the whole app when that window closes.
+		const webview = container.createEl("webview" as "div", { cls: "local-html-browser-webview" }) as HTMLElement as WebviewElement;
+		webview.setAttribute("allowpopups", "");
+		webview.setAttribute("partition", this.options.partition);
+		webview.setAttribute("webpreferences", this.options.webPreferences);
+		webview.setAttribute("useragent", this.options.userAgent);
+		this.attachListeners(webview);
+		this.webview = webview;
 	}
 
 	loadUrl(url: string): void {
 		if (!this.webview) return;
-
-		if (this.settings.blockExternalInternet && /^https?:\/\//i.test(url)) {
-			this.events.onError("External internet access is blocked by settings.");
-			this.events.onLoadingStateChange(false);
-			this.events.onLoadStop();
-			return;
-		}
-
-		// Always keep the latest requested URL; flush once the guest is attached.
-		if (!this.isAttached) {
-			this.pendingSrc = url;
-			this.events.onLoadingStateChange(true);
-			// Some Electron builds never fire did-attach; retry briefly then force-load.
-			window.setTimeout(() => {
-				if (!this.webview || this.pendingSrc !== url) return;
-				if (!this.isAttached) {
-					this.isAttached = true;
-					this.flushPendingSrc();
-				}
-			}, 500);
-			return;
-		}
-
-		this.applySrc(url);
-	}
-
-	syncLayout(): void {
-		this.syncWebviewSize();
-	}
-
-	private applySrc(url: string): void {
-		if (!this.webview) return;
-
-		this.clearStuckTimer();
-		this.hasStartedLoad = false;
+		this.clearBlockedTimer();
+		this.hostNavigation = true;
 		this.webview.src = url;
-		this.syncWebviewSize();
-
-		if (this.onStuck) {
-			this.stuckTimer = window.setTimeout(() => {
-				this.stuckTimer = null;
-				if (!this.hasStartedLoad) {
-					log.warn("Webview did not start loading:", url);
-					this.onStuck?.();
-				}
-			}, STUCK_LOAD_TIMEOUT_MS);
-		}
 	}
 
-	private flushPendingSrc(): void {
-		if (!this.pendingSrc) return;
-		const url = this.pendingSrc;
-		this.pendingSrc = null;
-		this.applySrc(url);
-	}
-
-	private clearStuckTimer(): void {
-		if (this.stuckTimer !== null) {
-			window.clearTimeout(this.stuckTimer);
-			this.stuckTimer = null;
-		}
-	}
-
-	private syncWebviewSize(): void {
-		if (!this.webview || !this.container) return;
-		const rect = this.container.getBoundingClientRect();
-		let width = Math.floor(rect.width);
-		let height = Math.floor(rect.height);
-
-		if (width <= 0) width = this.container.clientWidth;
-		if (height <= 0) height = this.container.clientHeight;
-
-		width = Math.max(width, 200);
-		height = Math.max(height, 200);
-
-		setElementCssProps(this.webview, {
-			width: `${width}px`,
-			height: `${height}px`,
-			flex: "1 1 auto",
-			minHeight: "0",
-		});
+	clearHistoryOnNextLoad(): void {
+		this.clearOnCommit = true;
 	}
 
 	goBack(): void {
-		if (this.webview?.canGoBack()) this.webview.goBack();
+		this.hostNavigation = true;
+		this.call((view) => view.goBack());
 	}
 
 	goForward(): void {
-		if (this.webview?.canGoForward()) this.webview.goForward();
+		this.hostNavigation = true;
+		this.call((view) => view.goForward());
 	}
 
-	reload(): void {
-		this.webview?.reload();
-	}
-
-	hardReload(): void {
-		this.webview?.reloadIgnoringCache();
+	reload(ignoreCache: boolean): void {
+		this.hostNavigation = true;
+		this.call((view) => (ignoreCache ? view.reloadIgnoringCache() : view.reload()));
 	}
 
 	stop(): void {
-		this.webview?.stop();
-	}
-
-	getUrl(): string {
-		try {
-			return this.webview?.getURL() ?? "";
-		} catch {
-			return "";
-		}
-	}
-
-	getTitle(): string {
-		try {
-			return this.webview?.getTitle() ?? "";
-		} catch {
-			return "";
-		}
+		this.clearBlockedTimer();
+		this.call((view) => view.stop());
 	}
 
 	canGoBack(): boolean {
-		try {
-			return this.webview?.canGoBack() ?? false;
-		} catch {
-			return false;
-		}
+		return this.call((view) => view.canGoBack()) ?? false;
 	}
 
 	canGoForward(): boolean {
-		try {
-			return this.webview?.canGoForward() ?? false;
-		} catch {
-			return false;
-		}
+		return this.call((view) => view.canGoForward()) ?? false;
 	}
 
-	openDevTools(): void {
-		try {
-			this.webview?.openDevTools();
-		} catch (e) {
-			this.events.onError(`DevTools unavailable: ${e instanceof Error ? e.message : String(e)}`);
-		}
+	toggleDevTools(): boolean {
+		return (
+			this.call((view) => {
+				if (view.isDevToolsOpened()) view.closeDevTools();
+				else view.openDevTools();
+				return true;
+			}) ?? false
+		);
 	}
 
-	closeDevTools(): void {
-		this.webview?.closeDevTools();
+	find(text: string, forward: boolean, next: boolean): void {
+		// Electron names this backwards: findNext true starts a new search session.
+		this.call((view) => view.findInPage(text, { forward, findNext: !next }));
 	}
 
-	isDevToolsOpened(): boolean {
-		return this.webview?.isDevToolsOpened() ?? false;
+	stopFind(): void {
+		this.call((view) => view.stopFindInPage("clearSelection"));
 	}
 
-	toggleDevTools(): void {
-		if (this.isDevToolsOpened()) this.closeDevTools();
-		else this.openDevTools();
+	setZoom(factor: number): void {
+		this.zoom = factor;
+		this.call((view) => view.setZoomFactor(factor));
 	}
 
-	updateSettings(settings: BrowserPluginSettings): void {
-		this.settings = settings;
-		if (this.webview) {
-			this.webview.setAttribute("webpreferences", buildWebPreferences(settings, false));
-		}
+	print(): void {
+		void this.call((view) => view.print())?.catch((error: unknown) => log.warn("Print failed:", error));
 	}
 
-	getEngineType(): "webview" {
-		return "webview";
+	async capture(): Promise<ArrayBuffer | null> {
+		const image = await this.call((view) => view.capturePage());
+		if (!image) return null;
+		return new Uint8Array(image.toPNG()).buffer;
+	}
+
+	focus(): void {
+		this.webview?.focus();
 	}
 
 	destroy(): void {
-		this.clearStuckTimer();
-		this.resizeObserver?.disconnect();
-		this.resizeObserver = null;
-		this.pendingSrc = null;
-		this.isAttached = false;
-		if (this.webview) {
-			for (const { event, handler } of this.boundHandlers) {
-				this.webview.removeEventListener(event, handler);
-			}
-			this.webview.remove();
-			this.webview = null;
-		}
-		this.container = null;
+		this.clearBlockedTimer();
+		const webview = this.webview;
+		this.webview = null;
+		this.ready = false;
+		webview?.remove();
 	}
 
-	private attachEventListeners(webview: WebviewElement): void {
-		const add = (event: string, handler: (e: Event) => void) => {
-			webview.addEventListener(event, handler);
-			this.boundHandlers.push({ event, handler });
+	/** Webview methods throw until the guest page is ready. */
+	private call<T>(action: (view: WebviewElement) => T): T | undefined {
+		if (!this.webview || !this.ready) return undefined;
+		try {
+			return action(this.webview);
+		} catch (error) {
+			log.warn("Webview call failed:", error);
+			return undefined;
+		}
+	}
+
+	private clearBlockedTimer(): void {
+		if (this.blockedTimer !== null) window.clearTimeout(this.blockedTimer);
+		this.blockedTimer = null;
+	}
+
+	private attachListeners(webview: WebviewElement): void {
+		const on = (name: string, handler: (event: Event) => void): void => {
+			webview.addEventListener(name, (event) => {
+				// Events can still arrive after the engine was replaced.
+				if (this.webview === webview) handler(event);
+			});
 		};
 
-		add("did-attach", () => {
-			this.isAttached = true;
-			this.syncWebviewSize();
-			this.flushPendingSrc();
+		on("dom-ready", () => {
+			this.ready = true;
+			// Chromium remembers zoom per site, so set it even when it is 100%.
+			this.setZoom(this.zoom);
+			void this.call((view) => view.executeJavaScript(buildGuestScript(this.token, Platform.isMacOS)))?.catch(
+				() => undefined,
+			);
 		});
 
-		add("dom-ready", () => {
-			this.isAttached = true;
-			this.syncWebviewSize();
-			this.flushPendingSrc();
-		});
+		on("did-start-loading", () => this.events.onLoadStart());
+		on("did-stop-loading", () => this.events.onLoadStop());
 
-		add("did-start-loading", () => {
-			this.hasStartedLoad = true;
-			this.clearStuckTimer();
-			this.events.onLoadStart();
-			this.events.onLoadingStateChange(true);
-		});
-
-		add("did-stop-loading", () => {
-			this.hasStartedLoad = true;
-			this.clearStuckTimer();
-			this.events.onLoadStop();
-			this.events.onLoadingStateChange(false);
-			this.syncWebviewSize();
-			this.emitNavigationState();
-		});
-
-		add("did-navigate", (e: Event) => {
-			const url = getWebviewEventString(e, "url") ?? webview.getURL();
-			this.events.onNavigate(url);
-			this.emitNavigationState();
-		});
-
-		add("did-navigate-in-page", (e: Event) => {
-			const url = getWebviewEventString(e, "url") ?? webview.getURL();
-			this.events.onNavigate(url);
-			this.emitNavigationState();
-		});
-
-		add("page-title-updated", (e: Event) => {
-			const title = getWebviewEventString(e, "title") ?? webview.getTitle();
-			this.events.onTitleChange(title);
-		});
-
-		add("page-favicon-updated", (e: Event) => {
-			const favicons = getWebviewEventStringArray(e, "favicons");
-			if (favicons.length > 0) {
-				this.events.onFaviconChange(favicons[0]);
+		on("did-start-navigation", (event) => {
+			if (!readBoolean(event, "isMainFrame") || readBoolean(event, "isInPlace")) return;
+			this.clearBlockedTimer();
+			if (this.hostNavigation) {
+				this.hostNavigation = false;
+				return;
 			}
+			const url = readString(event, "url") ?? "";
+			if (/^file:/i.test(url)) {
+				this.blockedTimer = window.setTimeout(() => {
+					this.blockedTimer = null;
+					this.events.onBlockedFileNavigation(url);
+				}, BLOCKED_NAVIGATION_MS);
+				return;
+			}
+			this.events.onNavigationStart(url);
 		});
 
-		add("new-window", (e: Event) => {
-			e.preventDefault();
-			const url = getWebviewEventString(e, "url");
-			if (url) this.events.onNewWindow(url);
+		on("did-navigate", (event) => {
+			this.clearBlockedTimer();
+			this.hostNavigation = false;
+			if (this.clearOnCommit) {
+				this.clearOnCommit = false;
+				this.ready = true;
+				this.call((view) => view.clearHistory());
+			}
+			this.events.onNavigate(readString(event, "url") ?? "", false);
 		});
 
-		add("console-message", (e: Event) => {
-			const level = getWebviewEventNumber(e, "level") ?? 0;
-			const levelMap: Record<number, "log" | "warn" | "error" | "info" | "debug"> = {
-				0: "debug",
-				1: "info",
-				2: "warn",
-				3: "error",
-			};
+		on("did-navigate-in-page", (event) => {
+			if (readBoolean(event, "isMainFrame")) this.events.onNavigate(readString(event, "url") ?? "", true);
+		});
+
+		on("page-title-updated", (event) => this.events.onTitleChange(readString(event, "title") ?? ""));
+
+		on("page-favicon-updated", (event) => {
+			const favicons = read(event, "favicons");
+			const first: unknown = Array.isArray(favicons) ? favicons[0] : undefined;
+			if (typeof first === "string") this.events.onFaviconChange(first);
+		});
+
+		on("found-in-page", (event) => {
+			const result = read(event, "result");
+			if (typeof result !== "object" || result === null) return;
+			const { activeMatchOrdinal, matches } = result as Record<string, unknown>;
+			this.events.onFindResult(Number(activeMatchOrdinal) || 0, Number(matches) || 0);
+		});
+
+		on("console-message", (event) => {
+			const message = readString(event, "message") ?? "";
+			if (message.startsWith(this.token)) {
+				const parsed = parseGuestMessage(message, this.token);
+				if (parsed) this.events.onGuestMessage(parsed);
+				return;
+			}
+			const levels = ["debug", "info", "warn", "error"] as const;
 			this.events.onConsoleMessage({
-				level: levelMap[level] ?? "log",
-				message: getWebviewEventString(e, "message") ?? "",
-				source: getWebviewEventString(e, "sourceId") ?? "",
-				line: getWebviewEventNumber(e, "line") ?? 0,
+				level: levels[Number(read(event, "level"))] ?? "log",
+				message,
+				source: readString(event, "sourceId") ?? "",
+				line: Number(read(event, "line")) || 0,
 				timestamp: Date.now(),
 			});
 		});
 
-		add("did-fail-load", (e: Event) => {
-			const errorCode = getWebviewEventNumber(e, "errorCode");
-			// -3 = ERR_ABORTED (navigation superseded) — ignore
-			if (errorCode === -3) return;
-			this.hasStartedLoad = true;
-			this.clearStuckTimer();
-			const validatedURL = getWebviewEventString(e, "validatedURL") ?? "page";
-			const errorDescription = getWebviewEventString(e, "errorDescription") ?? "unknown error";
-			this.events.onError(`Failed to load ${validatedURL}: ${errorDescription}`);
-			this.events.onLoadingStateChange(false);
-			this.events.onLoadStop();
+		on("did-fail-load", (event) => {
+			// -3 is ERR_ABORTED: the load was replaced by another one or became a download.
+			if (read(event, "errorCode") === -3 || !readBoolean(event, "isMainFrame")) return;
+			this.hostNavigation = false;
+			this.events.onLoadFailed(
+				readString(event, "validatedURL") ?? "",
+				readString(event, "errorDescription") || "unknown error",
+			);
+		});
+
+		on("render-process-gone", () => {
+			this.ready = false;
+			this.events.onCrashed();
 		});
 	}
-
-	private emitNavigationState(): void {
-		this.events.onCanNavigateChange(this.canGoBack(), this.canGoForward());
-	}
 }
 
-function getWebviewEventValue(event: Event, key: string): unknown {
-	if (Object.prototype.hasOwnProperty.call(event, key)) {
-		return Reflect.get(event, key);
-	}
-	return undefined;
+function read(event: Event, key: string): unknown {
+	return (event as unknown as Record<string, unknown>)[key];
 }
 
-function getWebviewEventString(event: Event, key: string): string | undefined {
-	const value = getWebviewEventValue(event, key);
+function readString(event: Event, key: string): string | undefined {
+	const value = read(event, key);
 	return typeof value === "string" ? value : undefined;
 }
 
-function getWebviewEventNumber(event: Event, key: string): number | undefined {
-	const value = getWebviewEventValue(event, key);
-	return typeof value === "number" ? value : undefined;
-}
-
-function getWebviewEventStringArray(event: Event, key: string): string[] {
-	const value = getWebviewEventValue(event, key);
-	if (!Array.isArray(value)) return [];
-	return value.filter((item): item is string => typeof item === "string");
+function readBoolean(event: Event, key: string): boolean {
+	return read(event, key) === true;
 }

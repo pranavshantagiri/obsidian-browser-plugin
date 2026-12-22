@@ -1,77 +1,76 @@
-import { getFs } from "../utils/electron";
-import { fileUrlToPath } from "../utils/paths";
-import { Logger } from "../utils/logger";
+import { getFs, getPath } from "./electron";
+import { fileUrlToPath } from "./paths";
+import { Logger } from "./logger";
 
 const log = new Logger("file-watcher");
 
-/**
- * Watches local files for changes to support live reload during development.
- * Uses Node.js fs.watch — minimal dependency approach.
- */
-export class FileWatcher {
-	private watchers: Array<{ close: () => void }> = [];
-	private onChangeCallback: (() => void) | null = null;
-	private watchedPath: string | null = null;
+/** Assets whose changes mean the page should be reloaded. Data files are left out on purpose. */
+const ASSET_PATTERN = /\.(html?|css|m?js|svg|png|jpe?g|gif|webp|ico|woff2?)$/i;
+const IGNORED_PATTERN = /(^|[\\/])(node_modules|\.git|\.obsidian)([\\/]|$)/;
+const DEBOUNCE_MS = 200;
 
-	/** Start watching a URL/path for changes. */
-	watch(urlOrPath: string): void {
+/** Whether a change to `changed` (relative to the page's folder) should reload `page`. */
+export function shouldReload(changed: string | null, page: string): boolean {
+	if (!changed) return true;
+	if (changed === page) return true;
+	// A Markdown or text preview does not depend on its neighbours.
+	if (!/\.(html?|svg|xml)$/i.test(page)) return false;
+	return !IGNORED_PATTERN.test(changed) && ASSET_PATTERN.test(changed);
+}
+
+/** Watches a local page and the assets in its folder for live reload. */
+export class FileWatcher {
+	private close: (() => void) | null = null;
+	private watchedPath: string | null = null;
+	private timer: number | null = null;
+
+	constructor(private onChange: () => void) {}
+
+	/** Start watching the file behind a URL. Watching the same file again is a no-op. */
+	watch(url: string): void {
+		const path = fileUrlToPath(url);
+		if (path === this.watchedPath) return;
 		this.stop();
 
 		const fs = getFs();
-		if (!fs) {
-			log.warn("fs unavailable — file watching disabled.");
-			return;
-		}
+		const pathMod = getPath();
+		if (!path || !fs || !pathMod) return;
 
-		let filePath = urlOrPath;
-		if (urlOrPath.startsWith("file://")) {
-			const converted = fileUrlToPath(urlOrPath);
-			if (!converted) return;
-			filePath = converted;
-		}
+		const directory = pathMod.dirname(path);
+		const page = path.slice(directory.length).replace(/^[\\/]+/, "");
+		const listener = (_event: string, filename: string | null): void => {
+			if (shouldReload(filename, page)) this.schedule();
+		};
 
-		if (urlOrPath.startsWith("blob:") || urlOrPath.startsWith("data:")) {
-			return;
-		}
-
-		try {
-			const watcher = fs.watch(filePath, { recursive: true }, () => {
-				this.onChangeCallback?.();
-			});
-
-			this.watchers.push(watcher);
-			this.watchedPath = filePath;
-		} catch {
-			// May fail for directories on some platforms without recursive support
+		for (const recursive of [true, false]) {
 			try {
-				const watcher = fs.watch(filePath, () => {
-					this.onChangeCallback?.();
-				});
-				this.watchers.push(watcher);
-				this.watchedPath = filePath;
-			} catch (inner) {
-				log.warn(`Could not watch ${filePath}:`, inner);
+				const watcher = fs.watch(directory, { recursive }, listener);
+				this.close = () => watcher.close();
+				this.watchedPath = path;
+				return;
+			} catch (error) {
+				if (!recursive) log.warn(`Could not watch ${directory}:`, error);
 			}
 		}
-	}
-
-	onChange(callback: () => void): void {
-		this.onChangeCallback = callback;
 	}
 
 	stop(): void {
-		for (const w of this.watchers) {
-			try {
-				w.close();
-			} catch {
-				// ignore
-			}
+		if (this.timer !== null) window.clearTimeout(this.timer);
+		this.timer = null;
+		try {
+			this.close?.();
+		} catch {
+			// Already closed.
 		}
-		this.watchers = [];
+		this.close = null;
 		this.watchedPath = null;
 	}
 
-	getWatchedPath(): string | null {
-		return this.watchedPath;
+	private schedule(): void {
+		if (this.timer !== null) window.clearTimeout(this.timer);
+		this.timer = window.setTimeout(() => {
+			this.timer = null;
+			this.onChange();
+		}, DEBOUNCE_MS);
 	}
 }

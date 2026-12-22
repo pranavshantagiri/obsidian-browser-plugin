@@ -1,5 +1,4 @@
 import { Menu, setIcon } from "obsidian";
-import { createRootDiv } from "../utils/dom";
 import type { BrowserTab } from "../types";
 import { getTabDisplayTitle } from "../types";
 
@@ -10,6 +9,7 @@ export interface TabBarCallbacks {
 	onNewTab: () => void;
 	onRenameTab: (tabId: string, title: string) => void;
 	onResetTabTitle: (tabId: string) => void;
+	onTogglePin: (tabId: string) => void;
 	onMoveTab: (fromIndex: number, toIndex: number) => void;
 	onCloseOtherTabs: (tabId: string) => void;
 	onCloseTabsToRight: (tabId: string) => void;
@@ -22,6 +22,8 @@ interface TabElementParts {
 	iconEl: HTMLElement | null;
 	spinnerEl: HTMLElement;
 	closeBtn: HTMLButtonElement;
+	/** Icon address that failed to load, so it is not tried again. */
+	brokenFavicon?: string;
 }
 
 /** Horizontal tab bar with drag-reorder, rename, and browser-like interactions. */
@@ -34,9 +36,8 @@ export class TabBar {
 	private dropTargetIndex: number | null = null;
 	private lastTabs: BrowserTab[] = [];
 
-	constructor(private callbacks: TabBarCallbacks) {
-		this.el = createRootDiv();
-		this.el.className = "local-html-browser-tab-bar";
+	constructor(parent: HTMLElement, private callbacks: TabBarCallbacks) {
+		this.el = parent.createDiv({ cls: "local-html-browser-tab-bar" });
 
 		this.tabListEl = this.el.createDiv({ cls: "local-html-browser-tab-list" });
 		this.tabListEl.addEventListener(
@@ -128,10 +129,11 @@ export class TabBar {
 		});
 		input.addEventListener("blur", () => finish(true));
 
-		window.requestAnimationFrame(() => {
+		// Wait for a closing menu to give up focus first.
+		window.setTimeout(() => {
 			input.focus();
 			input.select();
-		});
+		}, 20);
 	}
 
 	private createTabElement(tab: BrowserTab): TabElementParts {
@@ -140,15 +142,9 @@ export class TabBar {
 			attr: { draggable: "true", "data-tab-id": tab.id },
 		});
 
-		let faviconImg: HTMLImageElement | null = null;
-		let iconEl: HTMLElement | null = null;
-
-		if (tab.favicon) {
-			faviconImg = root.createEl("img", { cls: "local-html-browser-tab-favicon", attr: { src: tab.favicon } });
-		} else {
-			iconEl = root.createSpan({ cls: "local-html-browser-tab-icon" });
-			setIcon(iconEl, "globe");
-		}
+		const faviconImg: HTMLImageElement | null = null;
+		const iconEl = root.createSpan({ cls: "local-html-browser-tab-icon" });
+		setIcon(iconEl, "globe");
 
 		const spinnerEl = root.createSpan({ cls: "local-html-browser-tab-spinner" });
 
@@ -240,6 +236,8 @@ export class TabBar {
 	private updateTabElement(parts: TabElementParts, tab: BrowserTab, isActive: boolean): void {
 		parts.root.toggleClass("is-active", isActive);
 		parts.root.toggleClass("is-loading", tab.isLoading);
+		parts.root.toggleClass("is-pinned", Boolean(tab.pinned));
+		parts.root.setAttribute("aria-label", tab.pinned ? `${getTabDisplayTitle(tab)} (pinned)` : getTabDisplayTitle(tab));
 		parts.root.toggleClass("is-custom-title", Boolean(tab.titlePinned && tab.customTitle));
 		parts.root.dataset.tabId = tab.id;
 
@@ -247,13 +245,19 @@ export class TabBar {
 			parts.titleEl.setText(getTabDisplayTitle(tab));
 		}
 
-		if (tab.favicon) {
+		if (tab.favicon && tab.favicon !== parts.brokenFavicon) {
 			if (!parts.faviconImg) {
 				parts.iconEl?.remove();
 				parts.iconEl = null;
 				parts.faviconImg = parts.root.createEl("img", {
 					cls: "local-html-browser-tab-favicon",
 					attr: { src: tab.favicon },
+				});
+				const img = parts.faviconImg;
+				img.addEventListener("error", () => {
+					parts.brokenFavicon = img.getAttribute("src") ?? undefined;
+					const current = this.lastTabs.find((item) => item.id === tab.id);
+					if (current) this.updateTabElement(parts, current, parts.root.hasClass("is-active"));
 				});
 				parts.root.insertBefore(parts.faviconImg, parts.spinnerEl);
 			} else if (parts.faviconImg.src !== tab.favicon) {
@@ -292,6 +296,13 @@ export class TabBar {
 				.onClick(() => this.callbacks.onResetTabTitle(tabId)),
 		);
 		menu.addSeparator();
+		const pinned = this.lastTabs.find((tab) => tab.id === tabId)?.pinned;
+		menu.addItem((item) =>
+			item
+				.setTitle(pinned ? "Unpin tab" : "Pin tab")
+				.setIcon(pinned ? "pin-off" : "pin")
+				.onClick(() => this.callbacks.onTogglePin(tabId)),
+		);
 		menu.addItem((item) =>
 			item
 				.setTitle("Duplicate tab")

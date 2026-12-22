@@ -26,10 +26,12 @@ export function parseBrowserSettings(value: unknown): Partial<BrowserPluginSetti
 
 	const settings: Partial<BrowserPluginSettings> = {};
 	const homeUrl = readString(value.homeUrl);
+	const searchUrl = readString(value.searchUrl);
 	const downloadDirectory = readString(value.downloadDirectory);
 	const pageNotesFolder = readString(value.pageNotesFolder);
 
 	if (homeUrl !== undefined) settings.homeUrl = homeUrl;
+	if (searchUrl !== undefined) settings.searchUrl = searchUrl;
 	if (downloadDirectory !== undefined) settings.downloadDirectory = downloadDirectory;
 	if (pageNotesFolder !== undefined) settings.pageNotesFolder = pageNotesFolder;
 
@@ -104,9 +106,8 @@ export function parsePluginData(raw: unknown): PluginData {
 	if (!isRecord(raw)) return {};
 
 	const data: PluginData = {};
-	if (raw.settings !== undefined) {
-		data.settings = parseBrowserSettings(raw.settings);
-	}
+	// 1.2.x wrote settings at the top level by mistake; pick them up from there.
+	data.settings = parseBrowserSettings(raw.settings ?? raw);
 	if (Array.isArray(raw.history)) {
 		data.history = raw.history.filter(isHistoryEntry);
 	}

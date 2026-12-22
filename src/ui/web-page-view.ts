@@ -1,34 +1,30 @@
-import { ItemView, Notice, WorkspaceLeaf, setIcon, type ViewStateResult } from "obsidian";
+import { ItemView, Notice, Scope, TFile, WorkspaceLeaf, setIcon, type ViewStateResult } from "obsidian";
 import type LocalHtmlBrowserPlugin from "../main";
 import { WEB_PAGE_VIEW_TYPE, parseWebPageState } from "../types";
 import { BrowserManager } from "../browser/browser-manager";
-import { FileWatcher } from "../utils/file-watcher";
+import type { ShortcutName } from "../browser/guest-script";
+import { DevToolsManager } from "../devtools/devtools-manager";
 import { parsePageNote } from "../page-notes/page-notes";
 import { getViewContentContainer } from "../utils/dom";
-import { isPersistableBrowserUrl } from "../utils/browser-url";
+import { FindBar } from "./find-bar";
+import { registerShortcuts } from "./shortcuts";
 
-/**
- * A single webpage as its own Obsidian tab — no browser chrome, just the page.
- */
+/** A single web page as its own Obsidian tab, without the browser toolbar. */
 export class WebPageView extends ItemView {
-	private browserManager: BrowserManager | null = null;
-	private fileWatcher = new FileWatcher();
-	private contentEl_: HTMLElement | null = null;
-	private titleEl: HTMLElement | null = null;
-	private statusEl: HTMLElement | null = null;
+	private manager: BrowserManager | null = null;
+	private findBar: FindBar | null = null;
+	private pageTitleEl: HTMLElement | null = null;
+	private backBtn: HTMLButtonElement | null = null;
+	private devTools: DevToolsManager;
 	private currentUrl = "";
 	private currentTitle = "";
 	private sourcePath = "";
-	private pendingLoad: { url: string; title?: string } | null = null;
 
 	constructor(leaf: WorkspaceLeaf, private plugin: LocalHtmlBrowserPlugin) {
 		super(leaf);
-
-		this.fileWatcher.onChange(() => {
-			if (plugin.settings.autoRefresh && plugin.settings.watchFileChanges) {
-				this.browserManager?.reload();
-			}
-		});
+		this.devTools = new DevToolsManager(() => plugin.settings.forwardConsoleLogs);
+		this.scope = new Scope(this.app.scope);
+		registerShortcuts(this.scope, (name) => this.handleShortcut(name));
 	}
 
 	getViewType(): string {
@@ -36,7 +32,7 @@ export class WebPageView extends ItemView {
 	}
 
 	getDisplayText(): string {
-		return this.currentTitle || "Web Page";
+		return this.currentTitle || "Web page";
 	}
 
 	getIcon(): string {
@@ -44,22 +40,35 @@ export class WebPageView extends ItemView {
 	}
 
 	getState(): Record<string, unknown> {
+		// Obsidian writes this to workspace.json, so keep incognito addresses out of it.
+		if (this.plugin.settings.incognitoMode) return this.sourcePath ? { file: this.sourcePath } : {};
 		return {
 			url: this.currentUrl,
 			title: this.currentTitle,
 			sourcePath: this.sourcePath || undefined,
+			// Lets Obsidian match this tab to its file.
+			file: this.sourcePath || undefined,
 		};
 	}
 
-	async setState(state: Record<string, unknown>, _result: ViewStateResult): Promise<void> {
+	async setState(state: Record<string, unknown>, result: ViewStateResult): Promise<void> {
+		await super.setState(state, result);
 		const parsed = parseWebPageState(state);
-		if (!parsed?.url) return;
+		if (parsed) {
+			this.sourcePath = parsed.sourcePath ?? "";
+			this.showUrl(parsed.url, parsed.title);
+			return;
+		}
 
-		this.sourcePath = parsed.sourcePath ?? "";
-		if (this.browserManager && this.contentEl_) {
-			this.scheduleLoad(parsed.url, parsed.title);
+		// Opening a file from the vault passes only its path.
+		const file = typeof state.file === "string" ? this.app.vault.getAbstractFileByPath(state.file) : null;
+		if (!(file instanceof TFile)) return;
+		const note = await parsePageNote(this.app, file);
+		if (note) {
+			this.sourcePath = file.path;
+			this.showUrl(note.url, note.title);
 		} else {
-			this.pendingLoad = { url: parsed.url, title: parsed.title };
+			new Notice(`${file.name} does not contain a web address.`);
 		}
 	}
 
@@ -69,140 +78,53 @@ export class WebPageView extends ItemView {
 		container.addClass("local-html-browser-page-view");
 
 		const header = container.createDiv({ cls: "local-html-browser-page-header" });
-		this.titleEl = header.createSpan({ cls: "local-html-browser-page-title", text: "Loading..." });
-
+		this.backBtn = this.addButton(header, "arrow-left", "Back", () => this.manager?.goBack());
+		this.backBtn.disabled = true;
+		this.pageTitleEl = header.createSpan({ cls: "local-html-browser-page-title", text: "Loading..." });
 		const actions = header.createDiv({ cls: "local-html-browser-page-actions" });
-
-		const reloadBtn = actions.createEl("button", { cls: "local-html-browser-btn", attr: { title: "Reload" } });
-		setIcon(reloadBtn, "rotate-cw");
-		reloadBtn.addEventListener("click", () => this.browserManager?.reload());
-
-		const saveBtn = actions.createEl("button", {
-			cls: "local-html-browser-btn",
-			attr: { title: "Save page note" },
-		});
-		setIcon(saveBtn, "save");
-		saveBtn.addEventListener("click", () => {
-			void this.savePageNote();
+		this.addButton(actions, "rotate-cw", "Reload (Shift: ignore cache)", (event) => this.reload(event.shiftKey));
+		this.addButton(actions, "save", "Save page note", () => void this.saveNote());
+		this.addButton(actions, "panel-top", "Open in full browser", () => {
+			void this.plugin.openInBrowser(this.currentUrl);
 		});
 
-		const browserBtn = actions.createEl("button", {
-			cls: "local-html-browser-btn",
-			attr: { title: "Open in full browser" },
-		});
-		setIcon(browserBtn, "external-link");
-		browserBtn.addEventListener("click", () => {
-			void this.plugin.activateBrowserView().then((view) => {
-				view?.navigateTo(this.currentUrl);
-			});
-		});
+		this.findBar = new FindBar(container, () => this.manager);
+		const content = container.createDiv({ cls: "local-html-browser-page-content" });
 
-		this.contentEl_ = container.createDiv({ cls: "local-html-browser-page-content" });
-		this.statusEl = container.createDiv({ cls: "local-html-browser-page-status" });
-
-		this.browserManager = new BrowserManager(
-			this.plugin.settings,
-			{
-				onLoadStart: () => {
-					this.titleEl?.addClass("is-loading");
-					this.clearError();
-				},
-				onLoadStop: () => {
-					this.titleEl?.removeClass("is-loading");
-					this.browserManager?.syncLayout();
-				},
-				onNavigate: (url) => {
-					this.currentUrl = url;
-					this.persistPageState();
-				},
-				onTitleChange: (title) => {
-					this.currentTitle = title;
-					if (this.titleEl) this.titleEl.setText(title);
-					this.persistPageState();
-				},
-				onFaviconChange: () => {},
-				onLoadingStateChange: () => {},
-				onCanNavigateChange: () => {},
-				onConsoleMessage: (msg) => {
-					if (!this.plugin.settings.forwardConsoleLogs) return;
-					const prefix = `[Web Page:${msg.level}] ${msg.message}`;
-					if (msg.level === "error") {
-						console.error(prefix);
-					} else if (msg.level === "warn") {
-						console.warn(prefix);
-					}
-				},
-				onNewWindow: (url) => this.scheduleLoad(url),
-				onError: (msg) => this.showError(msg),
+		this.manager = new BrowserManager(content, this.plugin.settings, {
+			onLoadingChange: (loading) => this.pageTitleEl?.toggleClass("is-loading", loading),
+			onNavigate: (url, record) => {
+				this.currentUrl = url;
+				if (record) this.plugin.recordVisit(url, this.currentTitle);
+				this.persist();
 			},
-			{ allowIframeFallback: false },
-		);
-
-		const engine = this.browserManager.initialize(this.contentEl_);
-		if (engine === "unavailable") {
-			this.showError("Browser engine unavailable. Check Settings → Local HTML Browser → Compatibility.");
-		} else if (engine === "iframe-blob") {
-			this.showError(
-				"Page tabs require webview mode for local apps. Iframe fallback cannot run SPAs reliably.",
-			);
-		}
-
-		this.registerEvent(
-			this.app.workspace.on("layout-change", () => {
-				this.browserManager?.syncLayout();
-			}),
-		);
-
-		this.registerEvent(
-			this.app.workspace.on("active-leaf-change", (leaf) => {
-				if (leaf?.view === this) {
-					this.browserManager?.syncLayout();
-				}
-			}),
-		);
-
-		this.registerDomEvent(this.contentEl_, "transitionend", () => {
-			this.browserManager?.syncLayout();
+			onTitleChange: (title) => {
+				this.setPageTitle(title);
+				this.plugin.historyManager.updateTitleForUrl(this.currentUrl, title);
+				this.persist();
+			},
+			onFaviconChange: () => undefined,
+			onHistoryStateChange: (back) => {
+				if (this.backBtn) this.backBtn.disabled = !back;
+			},
+			onConsoleMessage: (message) => this.devTools.handleConsoleMessage(message),
+			onOpenInNewTab: (url) => void this.plugin.openInBrowser(url),
+			onShortcut: (name) => this.handleShortcut(name),
+			onFindResult: (current, total) => this.findBar?.setResult(current, total),
+			onOpenExternally: (url) => void this.plugin.openExternally(url),
+			onEngineChange: () => undefined,
 		});
-
-		const parsed = parseWebPageState(this.leaf.getViewState().state);
-		if (parsed?.url) {
-			this.sourcePath = parsed.sourcePath ?? "";
-			this.scheduleLoad(parsed.url, parsed.title);
-		} else if (this.pendingLoad) {
-			this.scheduleLoad(this.pendingLoad.url, this.pendingLoad.title);
-			this.pendingLoad = null;
-		} else {
-			const file = this.app.workspace.getActiveFile();
-			if (file) {
-				const data = await parsePageNote(this.plugin.app, file);
-				if (data) {
-					this.sourcePath = file.path;
-					this.scheduleLoad(data.url, data.title);
-				}
-			}
-		}
+		if (this.currentUrl) this.showUrl(this.currentUrl, this.currentTitle);
 	}
 
 	async onClose(): Promise<void> {
 		this.plugin.unregisterOpenPage(this.currentUrl, this.sourcePath);
-		this.fileWatcher.stop();
-		this.browserManager?.destroy();
-		this.browserManager = null;
+		this.manager?.destroy();
+		this.manager = null;
 	}
 
-	/** Load or reload a page after the view is ready. */
-	openPage(url: string, title?: string, sourcePath?: string): void {
-		if (sourcePath) this.sourcePath = sourcePath;
-		if (this.browserManager && this.contentEl_) {
-			this.scheduleLoad(url, title);
-		} else {
-			this.pendingLoad = { url, title };
-		}
-	}
-
-	reload(): void {
-		this.browserManager?.reload();
+	reload(ignoreCache = false): void {
+		this.manager?.reload(ignoreCache);
 	}
 
 	getUrl(): string {
@@ -213,70 +135,48 @@ export class WebPageView extends ItemView {
 		return this.currentTitle;
 	}
 
-	private scheduleLoad(url: string, title?: string): void {
-		if (!url) return;
-		if (url.startsWith("blob:") || url.startsWith("data:")) {
-			this.showError("This page cannot be opened as a standalone tab. Navigate to a file:// or http(s) URL first.");
-			return;
-		}
-
-		this.pendingLoad = { url, title };
-		this.tryFlushLoad(0);
+	capture(): Promise<ArrayBuffer | null> {
+		return this.manager?.capture() ?? Promise.resolve(null);
 	}
 
-	private tryFlushLoad(attempt: number): void {
-		if (!this.pendingLoad || !this.browserManager || !this.contentEl_) return;
-
-		const height = this.contentEl_.clientHeight;
-		const width = this.contentEl_.clientWidth;
-		if ((height <= 0 || width <= 0) && attempt < 30) {
-			window.requestAnimationFrame(() => this.tryFlushLoad(attempt + 1));
-			return;
-		}
-
-		this.browserManager.syncLayout();
-		const { url, title } = this.pendingLoad;
-		this.pendingLoad = null;
-		this.applyLoad(url, title);
-		window.setTimeout(() => this.browserManager?.syncLayout(), 50);
-		window.setTimeout(() => this.browserManager?.syncLayout(), 250);
+	applySettings(): void {
+		this.manager?.applySettings();
 	}
 
-	private applyLoad(url: string, title?: string): void {
+	private showUrl(url: string, title: string): void {
 		this.currentUrl = url;
-		if (title) {
-			this.currentTitle = title;
-			this.titleEl?.setText(title);
-		}
-
-		this.browserManager?.syncLayout();
-		this.browserManager?.loadUrl(url);
-		this.persistPageState();
-
-		if (this.plugin.settings.watchFileChanges && isPersistableBrowserUrl(url)) {
-			this.fileWatcher.watch(url);
-		}
-
-		window.requestAnimationFrame(() => {
-			this.browserManager?.syncLayout();
-		});
+		if (title) this.setPageTitle(title);
+		if (this.manager && this.manager.getUrl() !== url) this.manager.loadUrl(url, false);
 	}
 
-	private async savePageNote(): Promise<void> {
-		if (!this.currentUrl || this.currentUrl.startsWith("blob:")) {
-			new Notice("Nothing to save.");
-			return;
-		}
-		const title = this.currentTitle || "Web Page";
-		const file = await this.plugin.savePageNote(this.currentUrl, title);
-		if (file) {
-			this.sourcePath = file.path;
-			this.persistPageState();
-			new Notice(`Saved page note: ${file.path}`);
-		}
+	private setPageTitle(title: string): void {
+		this.currentTitle = title;
+		this.pageTitleEl?.setText(title);
+		this.plugin.refreshTabHeader(this.leaf);
 	}
 
-	private persistPageState(): void {
+	private handleShortcut(name: ShortcutName): boolean {
+		if (name === "find") this.findBar?.open();
+		else if (name === "reload" || name === "hard-reload") this.reload(name === "hard-reload");
+		else if (name === "zoom-in") this.manager?.stepZoom(1);
+		else if (name === "zoom-out") this.manager?.stepZoom(-1);
+		else if (name === "zoom-reset") this.manager?.stepZoom(0);
+		else if (name === "back") this.manager?.goBack();
+		else if (name === "forward") this.manager?.goForward();
+		else return false;
+		return true;
+	}
+
+	private async saveNote(): Promise<void> {
+		const file = await this.plugin.savePageNote(this.currentUrl, this.currentTitle || "Web page");
+		if (!file) return;
+		this.sourcePath = file.path;
+		this.persist();
+		new Notice(`Saved page note: ${file.path}`);
+	}
+
+	private persist(): void {
+		this.app.workspace.requestSaveLayout();
 		if (!this.currentUrl) return;
 		this.plugin.registerOpenPage({
 			url: this.currentUrl,
@@ -285,19 +185,15 @@ export class WebPageView extends ItemView {
 		});
 	}
 
-	private clearError(): void {
-		this.statusEl?.removeClass("is-visible");
-		this.statusEl?.setText("");
-	}
-
-	private showError(msg: string): void {
-		if (this.statusEl) {
-			this.statusEl.addClass("is-visible");
-			this.statusEl.setText(msg);
-		}
-		if (this.titleEl && !this.currentTitle) {
-			this.titleEl.setText("Failed to load");
-		}
-		new Notice(msg, 5000);
+	private addButton(
+		parent: HTMLElement,
+		icon: string,
+		label: string,
+		onClick: (event: MouseEvent) => void,
+	): HTMLButtonElement {
+		const button = parent.createEl("button", { cls: "local-html-browser-btn", attr: { "aria-label": label } });
+		setIcon(button, icon);
+		button.addEventListener("click", onClick);
+		return button;
 	}
 }
