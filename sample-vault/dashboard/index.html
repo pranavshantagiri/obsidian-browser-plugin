@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Today</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+	<p id="date"></p>
+	<h1>Today</h1>
+</header>
+<main>
+	<section>
+		<h2>Tasks <span id="count"></span></h2>
+		<ul id="tasks"></ul>
+		<form id="add"><input id="text" placeholder="Add a task" aria-label="Add a task"></form>
+	</section>
+	<section>
+		<h2>Focus this week</h2>
+		<div id="chart" role="img" aria-label="Hours of focus per day"></div>
+	</section>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
