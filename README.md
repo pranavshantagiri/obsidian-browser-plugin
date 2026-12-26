@@ -20,13 +20,15 @@ I built it because I run a local HTML app for daily tasks off `file://` and want
 
 ## Install
 
-Download `main.js`, `manifest.json` and `styles.css` from the [latest release](https://github.com/pranavshantagiri/obsidian-browser-plugin/releases/latest) into:
+In Obsidian, go to **Settings → Community plugins → Browse** and search for **Local HTML Browser**. The globe icon in the ribbon opens it.
+
+By hand: download `main.js`, `manifest.json` and `styles.css` from the [latest release](https://github.com/pranavshantagiri/obsidian-browser-plugin/releases/latest) into:
 
 ```
 <your vault>/.obsidian/plugins/local-html-browser/
 ```
 
-Then enable **Local HTML Browser** under Settings → Community plugins. The globe icon in the ribbon opens the browser.
+Then enable it under Settings → Community plugins.
 
 With [BRAT](https://github.com/TfTHacker/obsidian42-brat), add `pranavshantagiri/obsidian-browser-plugin`.
 
